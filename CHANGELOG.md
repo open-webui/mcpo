@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.22] - 2026-11-29
+
+### Added
+
+* 📏 **Value Limits in the OpenAPI Spec**: Tool arguments with a minimum or maximum, a length range, a text pattern or a list size limit now show those limits in the spec, so models can send values the tool accepts.
+
+### Fixed
+
+* 🚫 **Null Tool Arguments Reach the Server**: A tool argument sent as null now reaches the MCP server as null, where mcpo used to drop it and the server silently used its default value instead.
+* 🏷️ **Version Tags for Docker Images**: Each release now also publishes Docker images tagged with its version, such as "0.0.22" and "0.0", where only main, dev, latest and commit tags were published.
+* 📝 **Release Notes Line Breaks**: Release notes on GitHub now show their line breaks, where they showed one long line full of "%0A".
+
 ## [0.0.21] - 2026-11-25
 
 ### Added
