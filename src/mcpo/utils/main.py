@@ -1,7 +1,17 @@
 import logging
 import json
 import traceback
-from typing import Any, Dict, ForwardRef, List, Literal, Optional, Type, Union
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    ForwardRef,
+    List,
+    Literal,
+    Optional,
+    Type,
+    Union,
+)
 
 from anyio import ClosedResourceError
 from fastapi import HTTPException, Request
@@ -30,6 +40,20 @@ MCP_ERROR_TO_HTTP_STATUS = {
     INVALID_PARAMS: 422,
     INTERNAL_ERROR: 500,
 }
+
+SCHEMA_CONSTRAINT_KEYS = (
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +138,16 @@ def generate_alias_name(original_name: str, existing_names: set) -> str:
         alias_name = f"{original_alias_name}_{suffix_counter}"
         suffix_counter += 1
     return alias_name
+
+
+def _with_schema_constraints(type_hint: Any, prop_schema: Dict[str, Any]) -> Any:
+    """Show the schema's value limits in the OpenAPI spec without enforcing them."""
+    constraints = {
+        key: prop_schema[key] for key in SCHEMA_CONSTRAINT_KEYS if key in prop_schema
+    }
+    if not constraints:
+        return type_hint
+    return Annotated[type_hint, Field(json_schema_extra=constraints)]
 
 
 def _process_schema_property(
@@ -262,7 +296,7 @@ def _process_schema_property(
         items_schema = prop_schema.get("items")
         if not isinstance(items_schema, dict):
             # Default to list of anything if items schema is missing
-            return List[Any], pydantic_field
+            return _with_schema_constraints(List[Any], prop_schema), pydantic_field
 
         # Recursively determine the type of items in the array
         item_type_hint, _ = _process_schema_property(
@@ -275,16 +309,16 @@ def _process_schema_property(
             resolving_refs,
         )
         list_type_hint = List[item_type_hint]
-        return list_type_hint, pydantic_field
+        return _with_schema_constraints(list_type_hint, prop_schema), pydantic_field
 
     elif prop_type == "string":
-        return str, pydantic_field
+        return _with_schema_constraints(str, prop_schema), pydantic_field
     elif prop_type == "integer":
-        return int, pydantic_field
+        return _with_schema_constraints(int, prop_schema), pydantic_field
     elif prop_type == "boolean":
         return bool, pydantic_field
     elif prop_type == "number":
-        return float, pydantic_field
+        return _with_schema_constraints(float, prop_schema), pydantic_field
     elif prop_type == "null":
         return None, pydantic_field
     else:
