@@ -18,7 +18,7 @@ from mcp.types import (
 
 from mcp.shared.exceptions import McpError
 
-from pydantic import Field, create_model
+from pydantic import BaseModel, Field, create_model
 from pydantic.fields import FieldInfo
 
 from mcpo.utils.headers import process_headers_for_server
@@ -324,6 +324,19 @@ def get_model_fields(form_model_name, properties, required_fields, schema_defs=N
     return model_fields
 
 
+def dump_tool_arguments(value: Any) -> Any:
+    """Dump form data, leaving out None values the request did not set."""
+    if isinstance(value, BaseModel):
+        return {
+            field.alias or name: dump_tool_arguments(getattr(value, name))
+            for name, field in type(value).model_fields.items()
+            if getattr(value, name) is not None or name in value.model_fields_set
+        }
+    if isinstance(value, list):
+        return [dump_tool_arguments(item) for item in value]
+    return value
+
+
 def get_tool_handler(
     endpoint_name,
     form_model_fields,
@@ -385,7 +398,7 @@ def get_tool_handler(
         async def tool(
             form_data: FormModel, request: Request
         ) -> Union[ResponseModel, Any]:
-            args = form_data.model_dump(exclude_none=True, by_alias=True)
+            args = dump_tool_arguments(form_data)
 
             forwarded_headers = {}
             if (
