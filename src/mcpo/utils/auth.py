@@ -64,17 +64,20 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                     headers={"WWW-Authenticate": "Bearer, Basic"},
                 )
 
+            # The auth scheme is case-insensitive (RFC 9110, section 11.1)
+            scheme, _, credentials = authorization.partition(" ")
+            scheme = scheme.lower()
+
             # Handle Bearer token auth
-            if authorization.startswith("Bearer "):
-                token = authorization[7:]  # Remove "Bearer " prefix
+            if scheme == "bearer":
+                token = credentials
                 if not hmac.compare_digest(token.encode("utf-8"), self.api_key.encode("utf-8")):
                     return JSONResponse(
                         status_code=403, content={"detail": "Invalid API key"}
                     )
             # Handle Basic auth
-            elif authorization.startswith("Basic "):
+            elif scheme == "basic":
                 # Decode the base64 credentials
-                credentials = authorization[6:]  # Remove "Basic " prefix
                 try:
                     decoded = base64.b64decode(credentials).decode("utf-8")
                     # Basic auth format is username:password
