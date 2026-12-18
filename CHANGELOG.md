@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.23] - 2026-12-18
+
+### Changed
+
+* 🧹 **ReDoc Page Removed (Breaking)**: The ReDoc page at "/redoc" is gone, so use the Swagger page at "/docs", which shows the same tools and can also run them.
+* 🔒 **Hardened Docs Page**: The Swagger page at "/docs" now escapes the server name it shows in its title.
+
 ## [0.0.22] - 2026-11-29
 
 ### Added
