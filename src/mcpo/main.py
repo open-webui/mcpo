@@ -6,13 +6,15 @@ import os
 import signal
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
+from html import escape
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 import uvicorn
 from anyio import ClosedResourceError
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
 from starlette.routing import Mount
 
 from mcp import ClientSession, StdioServerParameters
@@ -284,6 +286,19 @@ def load_config(config_path: str) -> Dict[str, Any]:
         raise
 
 
+def add_docs_route(app: FastAPI) -> None:
+    """Serve Swagger UI at /docs with the app title escaped."""
+
+    async def swagger_ui_html(request: Request):
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        return get_swagger_ui_html(
+            openapi_url=root_path + app.openapi_url,
+            title=escape(f"{app.title} - Swagger UI"),
+        )
+
+    app.add_route("/docs", swagger_ui_html, include_in_schema=False)
+
+
 def create_sub_app(
     server_name: str,
     server_cfg: Dict[str, Any],
@@ -300,7 +315,10 @@ def create_sub_app(
         description=f"{server_name} MCP Server\n\n- [back to tool list](/docs)",
         version="1.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_route(sub_app)
 
     sub_app.add_middleware(
         CORSMiddleware,
@@ -867,7 +885,10 @@ async def run(
         version=version,
         root_path=root_path,
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_route(main_app)
 
     # Pass shutdown handler to app state
     main_app.state.shutdown_handler = shutdown_handler
