@@ -1,8 +1,9 @@
 import pytest
+from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 from typing import Any, List, Literal, Dict, Union
 
-from mcpo.utils.main import _process_schema_property
+from mcpo.utils.main import _process_schema_property, process_tool_response
 
 
 _model_cache = {}
@@ -325,3 +326,18 @@ def test_ref_to_parent_node():
 
     assert result_type == Any
     assert result_field.description == ""
+
+
+@pytest.mark.parametrize("data", [{"total": 0}, {}])
+def test_tool_response_with_only_structured_content(data):
+    result = CallToolResult(content=[], structuredContent=data)
+    assert process_tool_response(result) == [data]
+
+
+def test_tool_response_keeps_existing_content():
+    result = CallToolResult(
+        content=[TextContent(type="text", text="No matches")],
+        structuredContent={"total": 0},
+    )
+    assert process_tool_response(result) == ["No matches"]
+    assert process_tool_response(CallToolResult(content=[])) == []
