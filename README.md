@@ -47,6 +47,8 @@ docker run -p 8000:8000 ghcr.io/open-webui/mcpo:main --api-key "top-secret" -- y
 
 The image listens on all interfaces and runs as a non-root user.
 
+> **Security note:** For production deployments, pin a specific release tag or digest instead of `:main`, and prefer setting the `MCPO_API_KEY` environment variable (see [Options](#options)) instead of passing `--api-key` on the command line so the key stays out of the process list.
+
 #### Connect to Open WebUI
 
 Add the mcpo URL as a tool server in Open WebUI. See the [Open WebUI integration guide](https://docs.openwebui.com/features/extensibility/plugin/tools/openapi-servers/open-webui) for the steps.
@@ -104,6 +106,7 @@ mcpo --config /path/to/config.json --hot-reload
   }
 }
 ```
+> **Security note:** In shared or production configs, pin explicit versions for `npx` and `uvx` commands, avoid committing plaintext `Bearer` headers or OAuth `client_secret` values, and use `https://` for remote servers. When exposing mcpo beyond `127.0.0.1`, consider `--strict-auth` and restricting `--cors-allow-origins` instead of leaving the default `*`.
 
 Each server gets its own route, such as `http://localhost:8000/memory` and `http://localhost:8000/time`, with its own docs at `/memory/docs` and `/time/docs`.
 
@@ -171,9 +174,9 @@ For a provider without dynamic client registration, register a client with the p
   "mcpServers": {
     "legacy-oauth-server": {
       "type": "streamable-http",
-      "url": "http://api.example.com/mcp",
+      "url": "https://api.example.com/mcp",
       "oauth": {
-        "server_url": "http://api.example.com",
+        "server_url": "https://api.example.com",
         "client_metadata": {
           "client_id": "your-client-id",
           "client_secret": "your-client-secret",
