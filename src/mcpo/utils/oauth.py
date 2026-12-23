@@ -179,8 +179,12 @@ class CallbackServer:
         self.port = port
         self.server = None
         self.thread = None
-        self.data = {"authorization_code": None, "state": None, "error": None}
-        
+        self.data = {}
+        self._reset()
+
+    def _reset(self):
+        self.data.update(authorization_code=None, state=None, error=None)
+
     def _handler(self):
         data = self.data
         class H(CallbackHandler):
@@ -189,6 +193,8 @@ class CallbackServer:
         return H
         
     def start(self):
+        # The server is reused for every login, so drop the previous result
+        self._reset()
         self.server = HTTPServer(("localhost", self.port), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -201,14 +207,14 @@ class CallbackServer:
         if self.thread:
             self.thread.join(timeout=1)
             
-    def wait_code(self, timeout: int = 300) -> str:
+    async def wait_code(self, timeout: int = 300) -> str:
         start_time = time.time()
         while time.time() - start_time < timeout:
             if self.data["authorization_code"]:
                 return self.data["authorization_code"]
             if self.data["error"]:
                 raise RuntimeError(f"OAuth error: {self.data['error']}")
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         raise TimeoutError("No OAuth callback received within timeout")
         
     def state(self) -> Optional[str]:
@@ -275,10 +281,10 @@ async def create_oauth_provider(
         async def callback_handler() -> Tuple[str, Optional[str]]:
             callback_server.start()
             try:
-                code = callback_server.wait_code()
+                code = await callback_server.wait_code()
                 return code, callback_server.state()
             finally:
-                callback_server.stop()
+                await asyncio.to_thread(callback_server.stop)
     else:
         # Manual copy/paste flow
         async def redirect_handler(url: str) -> None:
