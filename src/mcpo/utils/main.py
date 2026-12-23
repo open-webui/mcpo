@@ -86,6 +86,9 @@ def normalize_server_type(server_type: str) -> str:
 
 def process_tool_response(result: CallToolResult) -> list:
     """Universal response processor for all tool endpoints"""
+    if not result.content and result.structuredContent is not None:
+        return [result.structuredContent]
+
     response = []
     for content in result.content:
         if isinstance(content, types.TextContent):
