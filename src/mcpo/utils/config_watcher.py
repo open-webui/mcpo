@@ -106,7 +106,7 @@ class ConfigChangeHandler(FileSystemEventHandler):
             logger.debug(f"Processing config file change: {self.config_path}")
 
             # Read and validate the new config
-            with open(self.config_path, 'r') as f:
+            with open(self.config_path, 'r', encoding='utf-8-sig') as f:
                 new_config = json.load(f)
 
             # Call the reload callback

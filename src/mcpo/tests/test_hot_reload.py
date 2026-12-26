@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 
 from mcpo.main import load_config, validate_server_config, reload_config_handler
+from mcpo.utils.config_watcher import ConfigChangeHandler
 
 
 def test_validate_server_config_stdio():
@@ -155,3 +156,42 @@ def test_config_watcher_initialization():
         assert watcher.reload_callback == callback
     finally:
         os.unlink(config_path)
+
+
+def open_with_cp1252_default(file, mode="r", *args, encoding=None, **kwargs):
+    # Simulate a Windows locale encoding whenever the caller passes none.
+    if "b" not in mode and encoding is None:
+        encoding = "cp1252"
+    return open(file, mode, *args, encoding=encoding, **kwargs)
+
+
+NON_ASCII_CONFIG = {
+    "mcpServers": {"notes": {"command": "echo", "args": ["C:/Users/José/Иван"]}}
+}
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_load_config_reads_utf8(tmp_path, monkeypatch, encoding):
+    """A UTF-8 config, with or without a BOM, loads unchanged on any locale."""
+    monkeypatch.setattr("mcpo.main.open", open_with_cp1252_default, raising=False)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(NON_ASCII_CONFIG, ensure_ascii=False), encoding=encoding)
+
+    assert load_config(str(path)) == NON_ASCII_CONFIG
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+async def test_config_reload_reads_utf8(tmp_path, monkeypatch, encoding):
+    monkeypatch.setattr(
+        "mcpo.utils.config_watcher.open", open_with_cp1252_default, raising=False
+    )
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(NON_ASCII_CONFIG, ensure_ascii=False), encoding=encoding)
+    callback = AsyncMock()
+    handler = ConfigChangeHandler(path, callback, asyncio.get_running_loop())
+    handler._debounce_delay = 0
+
+    await handler._handle_config_change()
+
+    callback.assert_awaited_once_with(NON_ASCII_CONFIG)

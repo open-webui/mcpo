@@ -257,7 +257,7 @@ def validate_server_config(server_name: str, server_cfg: Dict[str, Any]) -> None
 def load_config(config_path: str) -> Dict[str, Any]:
     """Load and validate config from file."""
     try:
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
             config_data = json.load(f)
 
         mcp_servers = config_data.get("mcpServers", {})
@@ -323,7 +323,7 @@ def create_sub_app(
     sub_app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins or ["*"],
-        allow_credentials=True,
+        allow_credentials="*" not in (cors_allow_origins or ["*"]),
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -897,7 +897,7 @@ async def run(
     main_app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins or ["*"],
-        allow_credentials=True,
+        allow_credentials="*" not in (cors_allow_origins or ["*"]),
         allow_methods=["*"],
         allow_headers=["*"],
     )
