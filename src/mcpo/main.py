@@ -257,7 +257,7 @@ def validate_server_config(server_name: str, server_cfg: Dict[str, Any]) -> None
 def load_config(config_path: str) -> Dict[str, Any]:
     """Load and validate config from file."""
     try:
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
             config_data = json.load(f)
 
         mcp_servers = config_data.get("mcpServers", {})
