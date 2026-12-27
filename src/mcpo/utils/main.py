@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, create_model
 from pydantic.fields import FieldInfo
 
 from mcpo.utils.headers import process_headers_for_server
+from mcpo.utils.result_cap import apply_result_size_cap
 
 MCP_ERROR_TO_HTTP_STATUS = {
     PARSE_ERROR: 400,
@@ -376,6 +377,7 @@ def get_tool_handler(
     form_model_fields,
     response_model_fields=None,
     client_header_forwarding_config=None,
+    result_cap_config=None,
 ):
     async def call_tool_with_reconnect(
         request: Request, arguments: Dict[str, Any]
@@ -468,6 +470,16 @@ def get_tool_handler(
                 final_response = (
                     response_data[0] if len(response_data) == 1 else response_data
                 )
+                cap_config = result_cap_config or {}
+                envelope = apply_result_size_cap(
+                    result,
+                    response_data,
+                    endpoint_name,
+                    cap_config.get("max_result_bytes"),
+                    cap_config.get("spill_dir"),
+                )
+                if envelope is not None:
+                    final_response = envelope
                 return final_response
 
             except HTTPException:
@@ -525,6 +537,16 @@ def get_tool_handler(
             final_response = (
                 response_data[0] if len(response_data) == 1 else response_data
             )
+            cap_config = result_cap_config or {}
+            envelope = apply_result_size_cap(
+                result,
+                response_data,
+                endpoint_name,
+                cap_config.get("max_result_bytes"),
+                cap_config.get("spill_dir"),
+            )
+            if envelope is not None:
+                final_response = envelope
             return final_response
 
         except HTTPException:

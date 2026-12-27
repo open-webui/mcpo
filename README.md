@@ -134,6 +134,7 @@ Each server gets its own route, such as `http://localhost:8000/memory` and `http
 | `--ssl-certfile`, `--ssl-keyfile` | Serve over HTTPS |
 | `--name`, `--description`, `--version` | Title, description and version shown in the docs |
 | `--log-level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `--max-result-bytes`, `--spill-dir` | Opt-in size cap: tool results larger than the limit are written to `--spill-dir` (content-addressed file) and the endpoint returns a small envelope with the file path and a preview instead |
 
 Run `mcpo --help` for the full list. Setting `MCPO_API_KEY` through `--env` or `--env-path` has no effect.
 

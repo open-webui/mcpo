@@ -31,6 +31,7 @@ from mcpo.utils.main import (
 from mcpo.utils.config_watcher import ConfigWatcher
 from mcpo.utils.headers import validate_client_header_forwarding_config
 from mcpo.utils.oauth import create_oauth_provider
+from mcpo.utils.result_cap import validate_result_cap_options
 
 
 logger = logging.getLogger(__name__)
@@ -308,6 +309,7 @@ def create_sub_app(
     api_dependency,
     connection_timeout,
     lifespan,
+    result_cap_config=None,
 ) -> FastAPI:
     """Create a sub-application for an MCP server."""
     sub_app = FastAPI(
@@ -377,6 +379,8 @@ def create_sub_app(
     # Store OAuth configuration if present
     sub_app.state.oauth_config = server_cfg.get("oauth")
 
+    # Store result size cap configuration if present
+    sub_app.state.result_cap_config = result_cap_config
 
     return sub_app
 
@@ -391,6 +395,7 @@ def mount_config_servers(
     connection_timeout,
     lifespan,
     path_prefix: str,
+    result_cap_config=None,
 ):
     """Mount MCP servers from config data."""
     mcp_servers = config_data.get("mcpServers", {})
@@ -406,6 +411,7 @@ def mount_config_servers(
             api_dependency,
             connection_timeout,
             lifespan,
+            result_cap_config,
         )
         main_app.mount(f"{path_prefix}{server_name}", sub_app)
 
@@ -452,6 +458,7 @@ async def reload_config_handler(main_app: FastAPI, new_config_data: Dict[str, An
         connection_timeout = getattr(main_app.state, "connection_timeout", None)
         lifespan = getattr(main_app.state, "lifespan", None)
         path_prefix = getattr(main_app.state, "path_prefix", "/")
+        result_cap_config = getattr(main_app.state, "result_cap_config", None)
 
         # Remove servers that are no longer in config
         if servers_to_remove:
@@ -492,6 +499,7 @@ async def reload_config_handler(main_app: FastAPI, new_config_data: Dict[str, An
                         api_dependency,
                         connection_timeout,
                         lifespan,
+                        result_cap_config,
                     )
                     main_app.mount(f"{path_prefix}{server_name}", sub_app)
 
@@ -625,6 +633,7 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
             form_model_fields,
             response_model_fields,
             client_header_forwarding_config,
+            getattr(app.state, "result_cap_config", None),
         )
 
         app.post(
@@ -818,6 +827,17 @@ async def run(
     connection_timeout = kwargs.get("connection_timeout", None)
     strict_auth = kwargs.get("strict_auth", False)
 
+    # Result size cap: spill oversized tool results to disk instead of
+    # returning them inline (opt-in; disabled by default).
+    max_result_bytes = kwargs.get("max_result_bytes") or 0
+    spill_dir = kwargs.get("spill_dir")
+    validate_result_cap_options(max_result_bytes, spill_dir)
+    result_cap_config = (
+        {"max_result_bytes": max_result_bytes, "spill_dir": spill_dir}
+        if max_result_bytes
+        else None
+    )
+
     # MCP Server
     server_type = normalize_server_type(kwargs.get("server_type"))
     server_command = kwargs.get("server_command")
@@ -893,6 +913,7 @@ async def run(
     # Pass shutdown handler to app state
     main_app.state.shutdown_handler = shutdown_handler
     main_app.state.path_prefix = path_prefix
+    main_app.state.result_cap_config = result_cap_config
 
     main_app.add_middleware(
         CORSMiddleware,
@@ -954,6 +975,7 @@ async def run(
             connection_timeout,
             lifespan,
             path_prefix,
+            result_cap_config,
         )
 
         # Store config info and app state for hot reload

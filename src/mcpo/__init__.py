@@ -77,6 +77,20 @@ def main(
     log_level: Annotated[
         Optional[str], typer.Option("--log-level", help="Set log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)")
     ] = None,
+    max_result_bytes: Annotated[
+        Optional[int],
+        typer.Option(
+            "--max-result-bytes",
+            help="Spill tool results larger than this many bytes to --spill-dir instead of returning them inline (0 = disabled)",
+        ),
+    ] = 0,
+    spill_dir: Annotated[
+        Optional[str],
+        typer.Option(
+            "--spill-dir",
+            help="Directory where oversized tool results are written (required when --max-result-bytes is set)",
+        ),
+    ] = None,
 ):
     server_command = None
     if not config_path:
@@ -154,6 +168,8 @@ def main(
             root_path=root_path,
             headers=headers,
             hot_reload=hot_reload,
+            max_result_bytes=max_result_bytes,
+            spill_dir=spill_dir,
         )
     )
 
