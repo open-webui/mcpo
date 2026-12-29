@@ -1,0 +1,49 @@
+# Opt-in Docker CLI variant for running Docker-based stdio MCP servers
+# (e.g., `docker run ...`) from inside the mcpo container.
+FROM docker:cli
+
+# Install uv (from official binary)
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+# Install Node.js, npm, git, and CA certificates
+RUN apk add --no-cache \
+    git \
+    nodejs \
+    npm \
+    ca-certificates
+
+# Confirm docker, node, and npm versions
+RUN docker --version && node -v && npm -v
+
+# Install Python 3.12 via uv into a shared path accessible to any user
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python
+RUN uv python install 3.12
+
+# Copy your mcpo source code (assuming in src/mcpo)
+COPY . /app
+WORKDIR /app
+
+# Create virtual environment explicitly in known location
+ENV VIRTUAL_ENV=/app/.venv
+RUN uv venv --python 3.12 "$VIRTUAL_ENV"
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+# Install mcpo (assuming pyproject.toml is properly configured)
+RUN uv sync --frozen --no-dev && rm -rf ~/.cache
+
+# Verify mcpo installed correctly
+RUN which mcpo
+
+# This opt-in variant runs as root by default so it can access a mounted
+# /var/run/docker.sock (typically owned by root:docker). To run non-root,
+# override at runtime with --user and --group-add matching the socket's GID.
+USER root
+
+# Expose port (optional but common default)
+EXPOSE 8000
+
+# Entrypoint set for easy container invocation
+ENTRYPOINT ["mcpo", "--host", "0.0.0.0"]
+
+# Default help CMD (can override at runtime)
+CMD ["--help"]

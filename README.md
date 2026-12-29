@@ -47,6 +47,20 @@ docker run -p 8000:8000 ghcr.io/open-webui/mcpo:main --api-key "top-secret" -- y
 
 The image listens on all interfaces and runs as a non-root user.
 
+To run Docker-based stdio MCP servers (commands like `docker run ...`) from inside the container, use the opt-in `Dockerfile.docker` variant based on `docker:cli`:
+
+```bash
+# Build the Docker CLI variant locally
+docker build -f Dockerfile.docker -t mcpo:docker .
+
+# Run with the host Docker socket mounted
+docker run -p 8000:8000 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  mcpo:docker --api-key "top-secret" -- docker run -i --rm your_mcp_server_image
+```
+
+> **Security note:** Mounting `/var/run/docker.sock` gives the container control over the host's Docker daemon, and this opt-in image runs as `root` by default so it can access the socket (which is typically owned by `root:docker`). Only use this variant when you need to run Docker-based MCP servers; keep using the default image otherwise. If you prefer not to run as `root`, pass `--user` together with `--group-add` set to the host Docker socket's group ID.
+
 #### Connect to Open WebUI
 
 Add the mcpo URL as a tool server in Open WebUI. See the [Open WebUI integration guide](https://docs.openwebui.com/features/extensibility/plugin/tools/openapi-servers/open-webui) for the steps.
