@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.24] - 2026-12-30
+
+### Changed
+
+* 🔑 **OAuth Client Secrets Need an Issuer (Breaking)**: A server with its own "client_id" and "client_secret" in the OAuth "client_metadata" now also needs "issuer", the URL of the provider that issued them. Without it, mcpo does not connect to that server and the error says what to add. mcpo only sends the secret when "token_endpoint_auth_method" is set, so set it to "client_secret_post" or "client_secret_basic" as well. Servers without a "client_secret" in the config need no change. The OAuth guide has a full example.
+* 🛂 **Sign-In Only at the Configured Issuer**: With "issuer" set, mcpo signs in only at that provider. If the server names another provider, mcpo stops with an error that shows both URLs. For clients that mcpo registered itself, mcpo logs a warning when the provider changes.
+* 🧹 **Saved OAuth Clients**: mcpo keeps using a saved client after you remove it from the config, so also delete its files in "~/.mcpo/tokens/".
+* 📐 **Limit for Very Large Tool Schemas**: mcpo now stops following references in the schema of a tool after 5,000 parts and accepts any value or none in their place. Smaller schemas work as before.
+* 🌐 **CORS Credentials**: mcpo now accepts credentials from other websites only when "--cors-allow-origins" names specific origins. With the default, which allows every origin, it no longer does.
+* 📌 **Newer MCP SDK**: mcpo now needs MCP SDK 1.30.0 or newer.
+
 ## [0.0.23] - 2026-12-18
 
 ### Changed

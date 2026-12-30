@@ -177,6 +177,8 @@ For a provider without dynamic client registration, register a client with the p
         "client_metadata": {
           "client_id": "your-client-id",
           "client_secret": "your-client-secret",
+          "issuer": "https://auth.example.com",
+          "token_endpoint_auth_method": "client_secret_post",
           "client_name": "My MCPO Client",
           "redirect_uris": ["http://localhost:3030/callback"]
         }
@@ -185,6 +187,8 @@ For a provider without dynamic client registration, register a client with the p
   }
 }
 ```
+
+`issuer` is required with a `client_secret`. It is the URL of the provider that issued the secret.
 
 Leave out `scope`, `authorization_endpoint` and `token_endpoint`. mcpo discovers them from the server's OAuth metadata. See the [OAuth guide](OAUTH_GUIDE.md) for details.
 

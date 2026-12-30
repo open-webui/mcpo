@@ -1,3 +1,4 @@
+import itertools
 import logging
 import json
 import traceback
@@ -6,6 +7,7 @@ from typing import (
     Any,
     Dict,
     ForwardRef,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -54,6 +56,8 @@ SCHEMA_CONSTRAINT_KEYS = (
     "maxItems",
     "uniqueItems",
 )
+
+MAX_SCHEMA_PROPERTIES = 5_000
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +162,7 @@ def _process_schema_property(
     is_required: bool,
     schema_defs: Optional[Dict] = None,
     resolving_refs: tuple[str, ...] = (),
+    property_counter: Optional[Iterator[int]] = None,
 ) -> tuple[Union[Type, List, ForwardRef, Any], FieldInfo]:
     """
     Recursively processes a schema property to determine its Python type hint
@@ -167,6 +172,7 @@ def _process_schema_property(
         A tuple containing (python_type_hint, pydantic_field).
         The pydantic_field contains default value and description.
     """
+    property_count = next(property_counter) if property_counter else 0
     if isinstance(prop_schema, dict) and "$ref" in prop_schema:
         ref = prop_schema["$ref"]
         if ref.startswith("#/properties/"):
@@ -183,7 +189,11 @@ def _process_schema_property(
                 # TODO: Find the exact type hint for the $ref.
                 return Any, Field(default=None, description="")
         # "#" is the root schema, which is always being resolved
-        if ref == "#" or ref in resolving_refs:
+        if (
+            ref == "#"
+            or ref in resolving_refs
+            or property_count >= MAX_SCHEMA_PROPERTIES
+        ):
             return Any, Field(default=None, description="")
         resolving_refs += (ref,)
         prop_schema = schema_defs
@@ -220,6 +230,7 @@ def _process_schema_property(
                 False,
                 schema_defs=schema_defs,
                 resolving_refs=resolving_refs,
+                property_counter=property_counter,
             )
             type_hints.append(type_hint)
         return Union[tuple(type_hints)], pydantic_field
@@ -240,6 +251,7 @@ def _process_schema_property(
                 False,
                 schema_defs=schema_defs,
                 resolving_refs=resolving_refs,
+                property_counter=property_counter,
             )
             type_hints.append(type_hint)
 
@@ -268,6 +280,7 @@ def _process_schema_property(
                 is_nested_required,
                 schema_defs,
                 resolving_refs,
+                property_counter,
             )
 
             if name_needs_alias(name):
@@ -307,6 +320,7 @@ def _process_schema_property(
             False,  # Items aren't required at this level,
             schema_defs,
             resolving_refs,
+            property_counter,
         )
         list_type_hint = List[item_type_hint]
         return _with_schema_constraints(list_type_hint, prop_schema), pydantic_field
@@ -329,6 +343,7 @@ def get_model_fields(form_model_name, properties, required_fields, schema_defs=N
     model_fields = {}
 
     _model_cache: Dict[str, Type] = {}
+    property_counter = itertools.count()
 
     for param_name, param_schema in properties.items():
         is_required = param_name in required_fields
@@ -339,6 +354,7 @@ def get_model_fields(form_model_name, properties, required_fields, schema_defs=N
             param_name,
             is_required,
             schema_defs,
+            property_counter=property_counter,
         )
 
         # Handle parameter names with leading underscores (e.g., __top, __filter) which Pydantic v2 does not allow

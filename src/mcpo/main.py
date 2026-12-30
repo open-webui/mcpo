@@ -323,7 +323,7 @@ def create_sub_app(
     sub_app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins or ["*"],
-        allow_credentials=True,
+        allow_credentials="*" not in (cors_allow_origins or ["*"]),
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -897,7 +897,7 @@ async def run(
     main_app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins or ["*"],
-        allow_credentials=True,
+        allow_credentials="*" not in (cors_allow_origins or ["*"]),
         allow_methods=["*"],
         allow_headers=["*"],
     )
