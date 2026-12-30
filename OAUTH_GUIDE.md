@@ -51,6 +51,8 @@ For servers that don't support dynamic client registration, register a client wi
         "client_metadata": {
           "client_id": "your-client-id",
           "client_secret": "your-client-secret",
+          "issuer": "https://auth.example.com",
+          "token_endpoint_auth_method": "client_secret_post",
           "client_name": "My MCPO Client",
           "redirect_uris": ["http://localhost:3030/callback"],
           "grant_types": ["authorization_code", "refresh_token"],
@@ -61,6 +63,12 @@ For servers that don't support dynamic client registration, register a client wi
   }
 }
 ```
+
+`issuer` is required when you set a `client_secret`. It is the URL of the provider that gave you the secret, and mcpo signs in with this client only there. Use the exact `issuer` value from the provider's metadata, which most providers publish at `/.well-known/oauth-authorization-server` or `/.well-known/openid-configuration`. If the MCP server does not name a provider, use your `server_url` without the path.
+
+mcpo only sends the secret when `token_endpoint_auth_method` is set, to `client_secret_post` or `client_secret_basic`, depending on what the provider accepts.
+
+When you remove a client from the config, also delete the saved files in `~/.mcpo/tokens/`. mcpo keeps using the saved client otherwise.
 
 > ⚠️ **Important**: Avoid hardcoding `scope`, `authorization_endpoint`, or `token_endpoint` in your configuration. These should be automatically discovered from the server's OAuth metadata during the flow.
 
@@ -81,11 +89,12 @@ For servers that don't support dynamic client registration, register a client wi
 
 - `client_id`: ID of a client registered with the provider. When set, mcpo uses it and skips dynamic registration
 - `client_secret`: Secret of that client, if the provider issued one
+- `issuer`: URL of the provider that issued the client (required with `client_secret`)
 - `client_name`: Display name for your client
 - `redirect_uris`: List of allowed redirect URIs
 - `grant_types`: OAuth grant types to request (typically `["authorization_code", "refresh_token"]`)
 - `response_types`: OAuth response types to accept (typically `["code"]`)
-- `token_endpoint_auth_method`: How to authenticate with the token endpoint
+- `token_endpoint_auth_method`: How to authenticate with the token endpoint (required with `client_secret`)
 
 **Fields handled automatically (don't set these):**
 - `scope`: Automatically provided by the server during dynamic registration
@@ -153,6 +162,15 @@ OAuth authentication is supported for:
 
 ### "OAuth server_url required"
 Ensure your configuration includes the `server_url` field in the `oauth` section.
+
+### "has a client_secret but no issuer"
+Add the `issuer` to the `client_metadata`, see [Static Client Configuration](#static-client-configuration-legacy-servers).
+
+### "OAuth issuer mismatch"
+The MCP server does not use the provider in your `issuer`, so mcpo does not sign in. The error shows both URLs. Compare them for a typo or a missing slash at the end. If your value is right, check why the server changed before you update it. Without an `issuer` in the config this is only a warning, and mcpo registers again.
+
+### "Could not load the OAuth metadata"
+The provider returned no metadata, so mcpo does not know its sign-in page and stops. Try again later, or check the `issuer`.
 
 ### Browser doesn't open
 Check that `use_loopback` is set to `true` and that your system has a default browser configured.

@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import hashlib
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any, List, Tuple
 from pathlib import Path
 import webbrowser
 import time
@@ -12,7 +12,8 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from mcp.client.auth import OAuthClientProvider, TokenStorage
+from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+from mcp.client.auth.utils import issuers_match
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl
 
@@ -215,6 +216,47 @@ class CallbackServer:
         return self.data["state"]
 
 
+class IssuerBoundOAuthProvider(OAuthClientProvider):
+    """Signs in only at the issuer set in the config"""
+    configured_issuer: Optional[str] = None
+
+    def _select_authorization_server(self, advertised: List[str]) -> str:
+        if self.configured_issuer:
+            for issuer in advertised:
+                if issuers_match(self.configured_issuer, issuer):
+                    return issuer
+        return super()._select_authorization_server(advertised)
+
+    def _expected_issuer(self) -> str:
+        issuer = super()._expected_issuer()
+        client_info = self.context.client_info
+        known_issuer = self.configured_issuer or (client_info and client_info.issuer)
+        if known_issuer and not issuers_match(known_issuer, issuer):
+            message = (
+                f"OAuth issuer mismatch for {self.context.server_url}: "
+                f"expected {known_issuer}, found {issuer}"
+            )
+            if self.configured_issuer:
+                raise OAuthFlowError(message)
+            logger.warning(f"{message}, registering again")
+        return issuer
+
+    async def _perform_authorization(self):
+        issuer = self.configured_issuer or self.context.client_info.issuer
+        server_origin = self.context.get_authorization_base_url(self.context.server_url)
+        # Without metadata the SDK would sign in at the MCP server itself
+        if (
+            issuer
+            and not self.context.oauth_metadata
+            and not issuers_match(issuer, str(AnyUrl(server_origin)))
+        ):
+            raise OAuthFlowError(
+                f"Could not load the OAuth metadata of {issuer} "
+                f"for {self.context.server_url}"
+            )
+        return await super()._perform_authorization()
+
+
 async def create_oauth_provider(
     server_name: str,
     oauth_config: Dict[str, Any],
@@ -256,6 +298,11 @@ async def create_oauth_provider(
     
     # A configured client_id is a pre-registered client
     if metadata_dict.get("client_id"):
+        if metadata_dict.get("client_secret") and not metadata_dict.get("issuer"):
+            raise ValueError(
+                f"OAuth client_metadata for {server_name} has a client_secret but no "
+                "issuer. Add the issuer URL of the provider that issued the secret."
+            )
         await storage.set_client_info(
             OAuthClientInformationFull.model_validate(metadata_dict)
         )
@@ -293,10 +340,12 @@ async def create_oauth_provider(
                 raise ValueError("No authorization code found in callback URL")
             return code, state
     
-    return OAuthClientProvider(
+    provider = IssuerBoundOAuthProvider(
         server_url=server_url,
         client_metadata=client_metadata,
         storage=storage,
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
     )
+    provider.configured_issuer = metadata_dict.get("issuer")
+    return provider
