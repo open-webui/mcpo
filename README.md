@@ -64,6 +64,9 @@ mcpo --port 8000 --api-key "top-secret" --server-type "streamable-http" -- http:
 
 # With headers for the remote server
 mcpo --port 8000 --api-key "top-secret" --server-type "sse" --header '{"Authorization": "Bearer token"}' -- http://127.0.0.1:8001/sse
+
+# Public zero-auth Streamable HTTP server (e.g. Health Vietnam: 12 read-only medical guide & calculator tools)
+mcpo --port 8000 --api-key "top-secret" --server-type "streamable-http" --header '{"User-Agent": "mcpo-client/1.0"}' -- https://healthvietnam.com/mcp
 ```
 
 ### Config File
