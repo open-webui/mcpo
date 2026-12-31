@@ -3,12 +3,13 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
 from html import escape
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 import uvicorn
 from anyio import ClosedResourceError
@@ -594,6 +595,12 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
 
     for tool in tools:
         endpoint_name = tool.name
+        # Some clients drop whitespace from an address and resolve its dot segments
+        path = unquote(re.sub(r"[\x00-\x20]", "", endpoint_name))
+        if ".." in re.split(r"[/\\?#]", path):
+            logger.warning(f"Skipped tool {endpoint_name!r} for server '{app.title}': '..' is not allowed in its name")
+            continue
+
         endpoint_description = tool.description
 
         inputSchema = tool.inputSchema
