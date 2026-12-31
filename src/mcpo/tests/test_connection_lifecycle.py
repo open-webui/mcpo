@@ -70,7 +70,7 @@ async def test_connection_is_opened_and_closed_in_the_same_task(monkeypatch):
     async def session(*args):
         yield object()
 
-    monkeypatch.setattr("mcpo.main.ClientSession", session)
+    monkeypatch.setattr("mcpo.main.MCPClientSession", session)
     manager = MCPConnectionManager(
         server_type="streamable-http",
         command=None,
@@ -130,7 +130,7 @@ async def test_cancelling_a_request_keeps_the_connection_open(monkeypatch):
     async def session(*args):
         yield object()
 
-    monkeypatch.setattr("mcpo.main.ClientSession", session)
+    monkeypatch.setattr("mcpo.main.MCPClientSession", session)
     manager = MCPConnectionManager(
         server_type="streamable-http",
         command=None,
