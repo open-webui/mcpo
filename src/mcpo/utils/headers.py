@@ -33,16 +33,18 @@ def validate_client_header_forwarding_config(server_name: str, config: Dict[str,
 
 
 def match_header_pattern(header_name: str, patterns: List[str]) -> bool:
-    """Check if header name matches any of the given patterns."""
+    """Check if header name matches any of the given patterns (case-insensitive)."""
+    header_lower = header_name.lower()
     for pattern in patterns:
         if pattern == "*":
             return True
-        if pattern.endswith("*"):
+        pattern_lower = pattern.lower()
+        if pattern_lower.endswith("*"):
             # Wildcard pattern like "X-User-*"
-            prefix = pattern[:-1]
-            if header_name.startswith(prefix):
+            prefix = pattern_lower[:-1]
+            if header_lower.startswith(prefix):
                 return True
-        elif pattern == header_name:
+        elif pattern_lower == header_lower:
             return True
     return False
 
