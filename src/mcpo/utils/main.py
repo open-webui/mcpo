@@ -29,7 +29,7 @@ from mcp.types import (
 
 from mcp.shared.exceptions import McpError
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, SkipValidation, create_model
 from pydantic.fields import FieldInfo
 
 from mcpo.utils.headers import process_headers_for_server
@@ -453,7 +453,7 @@ def get_tool_handler(
 
         async def tool(
             form_data: FormModel, request: Request
-        ) -> Union[ResponseModel, Any]:
+        ) -> SkipValidation[Union[ResponseModel, Any]]:
             args = dump_tool_arguments(form_data)
 
             forwarded_headers = {}
