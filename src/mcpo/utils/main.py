@@ -2,6 +2,7 @@ import itertools
 import logging
 import json
 import traceback
+from urllib.parse import unquote
 from typing import (
     Annotated,
     Any,
@@ -175,6 +176,10 @@ def _process_schema_property(
     property_count = next(property_counter) if property_counter else 0
     if isinstance(prop_schema, dict) and "$ref" in prop_schema:
         ref = prop_schema["$ref"]
+        # A local reference is a URI fragment containing a JSON Pointer.
+        # Decode percent escapes before comparing references or splitting tokens.
+        if ref.startswith("#"):
+            ref = unquote(ref)
         if ref.startswith("#/properties/"):
             # Remove common prefix in pathes.
             prefix_path = model_name_prefix.split("_form_model_")[-1]
@@ -198,6 +203,9 @@ def _process_schema_property(
         resolving_refs += (ref,)
         prop_schema = schema_defs
         for part in ref.removeprefix("#/").split("/"):
+            if ref.startswith("#/"):
+                # RFC 6901: decode ~1 before ~0 so ~01 remains a literal ~1.
+                part = part.replace("~1", "/").replace("~0", "~")
             if isinstance(prop_schema, list):
                 part = int(part)
             prop_schema = prop_schema[part]
