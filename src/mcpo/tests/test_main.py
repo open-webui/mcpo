@@ -1,7 +1,14 @@
 import pytest
 from pydantic import BaseModel, Field
 from typing import Any, List, Literal, Dict, Union
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from mcp.types import CallToolResult, TextContent, Tool
+
+from mcpo.main import create_dynamic_endpoints
 from mcpo.utils.main import _process_schema_property
 
 
@@ -325,3 +332,78 @@ def test_ref_to_parent_node():
 
     assert result_type == Any
     assert result_field.description == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "schema_name", "pointer"),
+    [
+        ("$defs", "A/B", "#/$defs/A~1B"),
+        ("$defs", "A~B", "#/$defs/A~0B"),
+        ("$defs", "A~1B", "#/$defs/A~01B"),
+        ("$defs", "Snow 雪", "#/$defs/Snow%20%E9%9B%AA"),
+        ("$defs", "A%20B", "#/$defs/A%2520B"),
+        ("$defs", "Plain", "#%2F$defs%2FPlain"),
+        ("$defs", "Plain", "#/$defs/Plain"),
+        ("properties", "A/B", "#/properties/A~1B"),
+        ("properties", "A~B", "#/properties/A~0B"),
+        ("properties", "A B", "#/properties/A%20B"),
+    ],
+)
+async def test_local_reference_escapes(location, schema_name, pointer):
+    """MCPO exposes and forwards inputs from valid, escaped schema references."""
+    schema = {
+        "type": "object",
+        "properties": {"payload": {"$ref": pointer}},
+        "required": ["payload"],
+    }
+    schema.setdefault(location, {})[schema_name] = {
+        "type": "object",
+        "properties": {"value": {"type": "integer"}},
+        "required": ["value"],
+    }
+    session = AsyncMock()
+    session.initialize.return_value = SimpleNamespace()
+    session.list_tools.return_value = SimpleNamespace(
+        tools=[Tool(name="echo", inputSchema=schema)]
+    )
+    session.call_tool.return_value = CallToolResult(
+        content=[TextContent(type="text", text="ok")]
+    )
+
+    app = FastAPI()
+    app.state.session = session
+    await create_dynamic_endpoints(app)
+    assert "/echo" in app.openapi()["paths"]
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/echo", json={"payload": {"value": 42}})
+    assert response.status_code == 200, response.text
+    assert response.json() == "ok"
+    session.call_tool.assert_awaited_once_with(
+        "echo", arguments={"payload": {"value": 42}}
+    )
+
+
+def test_encoded_reference_cycle_is_bounded():
+    """Equivalent escaped and URI-encoded pointers still detect recursion."""
+    pointer = "#/$defs/Node~1Detail"
+    schema = {
+        "$defs": {
+            "Node/Detail": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "integer"},
+                    "child": {"$ref": "#%2F$defs%2FNode~1Detail"},
+                },
+                "required": ["value"],
+            }
+        }
+    }
+    node_type, _ = _process_schema_property(
+        _model_cache, {"$ref": pointer}, "test", "node", True, schema
+    )
+    assert node_type.model_fields["child"].annotation is Any
+    payload = {"value": 1, "child": {"value": 2}}
+    assert node_type.model_validate(payload).model_dump() == payload
