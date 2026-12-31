@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.25] - 2026-12-31
+
+### Changed
+
+* 🏷️ **Tools With ".." in Their Name**: mcpo now leaves out a tool when one part of its name between slashes is "..", also in an encoded form, and logs a warning with the name. Names such as "list..all" work as before.
+* 📐 **Limit for Very Large Tools**: The text of shared definitions in a tool now counts towards the limit of 5,000 parts, one part for every 1,000 characters. The limit now also covers lists, objects and choices that are written out in the tool, and past it they accept any value. Simple arguments are still checked there, and required arguments stay required. A tool that was close to the limit in 0.0.24 can now be past it.
+
+### Fixed
+
+* 📦 **Complete Tool Results**: mcpo now returns all fields of a tool result, where it dropped fields that the tool had not announced and fields that were null. A call also no longer fails when the result does not match the format the tool announced.
+
 ## [0.0.24] - 2026-12-30
 
 ### Changed

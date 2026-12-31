@@ -3,12 +3,13 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
 from html import escape
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 import uvicorn
 from anyio import ClosedResourceError
@@ -21,6 +22,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
+from mcp.types import CallToolResult
 
 from mcpo.utils.auth import APIKeyMiddleware, get_verify_api_key
 from mcpo.utils.main import (
@@ -54,6 +56,11 @@ class GracefulShutdown:
         """Track tasks for cleanup"""
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+
+
+class MCPClientSession(ClientSession):
+    async def _validate_tool_result(self, name: str, result: CallToolResult) -> None:
+        """Tool results are passed on as the server sent them."""
 
 
 class MCPConnectionManager:
@@ -150,7 +157,7 @@ class MCPConnectionManager:
         try:
             async with self._create_client_context() as connection:
                 reader, writer, *_ = connection
-                async with ClientSession(reader, writer) as session:
+                async with MCPClientSession(reader, writer) as session:
                     ready.set_result(session)
                     await stop.wait()
         except asyncio.CancelledError:
@@ -594,6 +601,12 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
 
     for tool in tools:
         endpoint_name = tool.name
+        # Some clients drop whitespace from an address and resolve its dot segments
+        path = unquote(re.sub(r"[\x00-\x20]", "", endpoint_name))
+        if ".." in re.split(r"[/\\?#]", path):
+            logger.warning(f"Skipped tool {endpoint_name!r} for server '{app.title}': '..' is not allowed in its name")
+            continue
+
         endpoint_description = tool.description
 
         inputSchema = tool.inputSchema

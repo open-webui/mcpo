@@ -1,13 +1,12 @@
-import itertools
 import logging
 import json
 import traceback
+from collections import Counter
 from typing import (
     Annotated,
     Any,
     Dict,
     ForwardRef,
-    Iterator,
     List,
     Literal,
     Optional,
@@ -30,7 +29,7 @@ from mcp.types import (
 
 from mcp.shared.exceptions import McpError
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, SkipValidation, create_model
 from pydantic.fields import FieldInfo
 
 from mcpo.utils.headers import process_headers_for_server
@@ -162,7 +161,7 @@ def _process_schema_property(
     is_required: bool,
     schema_defs: Optional[Dict] = None,
     resolving_refs: tuple[str, ...] = (),
-    property_counter: Optional[Iterator[int]] = None,
+    property_counter: Optional[Counter] = None,
 ) -> tuple[Union[Type, List, ForwardRef, Any], FieldInfo]:
     """
     Recursively processes a schema property to determine its Python type hint
@@ -172,8 +171,11 @@ def _process_schema_property(
         A tuple containing (python_type_hint, pydantic_field).
         The pydantic_field contains default value and description.
     """
-    property_count = next(property_counter) if property_counter else 0
-    if isinstance(prop_schema, dict) and "$ref" in prop_schema:
+    if property_counter is None:
+        property_counter = Counter()
+    property_counter["properties"] += 1
+    is_over_limit = property_counter["properties"] > MAX_SCHEMA_PROPERTIES
+    if isinstance(prop_schema, dict) and "$ref" in prop_schema and not is_over_limit:
         ref = prop_schema["$ref"]
         if ref.startswith("#/properties/"):
             # Remove common prefix in pathes.
@@ -189,11 +191,7 @@ def _process_schema_property(
                 # TODO: Find the exact type hint for the $ref.
                 return Any, Field(default=None, description="")
         # "#" is the root schema, which is always being resolved
-        if (
-            ref == "#"
-            or ref in resolving_refs
-            or property_count >= MAX_SCHEMA_PROPERTIES
-        ):
+        if ref == "#" or ref in resolving_refs:
             return Any, Field(default=None, description="")
         resolving_refs += (ref,)
         prop_schema = schema_defs
@@ -201,6 +199,8 @@ def _process_schema_property(
             if isinstance(prop_schema, list):
                 part = int(part)
             prop_schema = prop_schema[part]
+        # Each use of a reference repeats its text, so long text counts as more properties
+        property_counter["properties"] += len(json.dumps(prop_schema, ensure_ascii=False)) // 1_000
 
     if isinstance(prop_schema, bool):
         prop_schema = {}
@@ -216,6 +216,10 @@ def _process_schema_property(
 
     if prop_schema.get("enum"):
         return Literal[tuple(prop_schema["enum"])], pydantic_field
+
+    is_simple = prop_type in ("string", "integer", "number", "boolean")
+    if is_over_limit and ("anyOf" in prop_schema or not is_simple):
+        return Any, pydantic_field
 
     # Handle the case where prop_type is missing but 'anyOf' key exists
     # In this case, use data type from 'anyOf' to determine the type hint
@@ -269,6 +273,8 @@ def _process_schema_property(
 
         if nested_model_name in _model_cache:
             return _model_cache[nested_model_name], pydantic_field
+
+        property_counter["properties"] += len(nested_model_name) // 1_000
 
         for name, schema in nested_properties.items():
             is_nested_required = name in nested_required
@@ -343,7 +349,7 @@ def get_model_fields(form_model_name, properties, required_fields, schema_defs=N
     model_fields = {}
 
     _model_cache: Dict[str, Type] = {}
-    property_counter = itertools.count()
+    property_counter = Counter()
 
     for param_name, param_schema in properties.items():
         is_required = param_name in required_fields
@@ -447,7 +453,7 @@ def get_tool_handler(
 
         async def tool(
             form_data: FormModel, request: Request
-        ) -> Union[ResponseModel, Any]:
+        ) -> SkipValidation[Union[ResponseModel, Any]]:
             args = dump_tool_arguments(form_data)
 
             forwarded_headers = {}
