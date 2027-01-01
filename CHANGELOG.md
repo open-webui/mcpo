@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * 🧩 **One Broken Tool Stopped Its Server**: A tool with a description that mcpo cannot read is now left out with a warning in the log, and the other tools of the server load. Tools with arguments named "model_config" or "model_dump" now work.
 * ⏱️ **Calls Waited for a Server That Was Gone**: When a remote server stops during a tool call, the caller now gets an error within seconds, where the call kept waiting.
 * 🔐 **Unreadable Errors with --strict-auth**: A website you allowed in "--cors-allow-origins" can now read why mcpo refused its API key, where the browser only showed a network error.
+* 📄 **Tools Missing from Long Tool Lists**: When a server sends its tools in several pages, mcpo now shows the tools of all pages, where it only showed those of the first page.
+* 🔡 **Lowercase "bearer" with --strict-auth**: With "--strict-auth", mcpo now accepts "Bearer" and "Basic" in any letter case in the Authorization header, where it refused a correct key sent with "bearer".
 
 ## [0.0.25] - 2026-12-31
 
