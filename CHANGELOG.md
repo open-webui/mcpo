@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2027-01-02
+
+### Added
+
+* ⚖️ **MAX_MESSAGE_SIZE_MB**: This new environment variable sets how large a tool call and the result of a remote server can be. The default is 20 MB. Set it before you start mcpo.
+
+### Changed
+
+* 🔑 **Sign In Again to Servers with OAuth (Breaking)**: After this update, you have to sign in once more to every server that has "oauth" in the config file. Its tools are missing until you do. Nothing changes for servers without "oauth" or with "storage_type" set to "memory".
+
+  **How to update:**
+  1. Copy the folder "~/.mcpo/tokens/" if you may want to go back to 0.0.25. In Docker it is "/home/mcpo/.mcpo/tokens/". mcpo deletes the old sign-ins when it starts, and 0.0.25 only finds them again when you put the copy back.
+  2. **Only for Docker or a machine without a browser**: Set "use_loopback" to false in the "oauth" block and start mcpo in a terminal, in Docker with "docker run -it". Keep "/home/mcpo/.mcpo" in a volume, or the new sign-in is gone with the container.
+  3. Update mcpo and start it. The sign-in page opens in your browser, and you have 5 minutes to sign in. With "use_loopback" set to false, mcpo prints a link instead, and you have 10 minutes. Open the link on any computer, sign in and paste the address of the page you land on into the terminal, even if that page shows an error.
+  4. If you were too late, restart mcpo and sign in again.
+  5. If the tools are missing in Open WebUI afterwards, save the tool server connection there again or restart Open WebUI.
+
+  mcpo then uses the new sign-in at every start, as before.
+* 🏠 **New Address, New Sign-In**: When you change the address of a server with OAuth, mcpo now asks you to sign in again. The sign-in for the earlier address stays in "~/.mcpo/tokens/" until you delete it.
+* 📏 **Size Limit for Calls and Results (Breaking)**: This only affects you if a tool call or the result of a remote server is larger than 20 MB or has more than 1,000,000 values, such as numbers or texts. Such a call now fails, and a call that is too large gets status 413. Set "MAX_MESSAGE_SIZE_MB" to a higher number to raise both limits. Results of local servers have no size limit. A result above the limit from an SSE server also ends the other running calls to that server. A server handles up to five calls of 20 MB at once and answers further calls above 100 kB with status 503. A call counts until its tool answers, even after the caller has hung up.
+* 🛂 **Login Servers in an Internal Network Need an Issuer (Breaking)**: This only affects you if your MCP server is on the internet and its login server is in your internal network or on the mcpo machine, or if the server names an issuer that differs from its login server. mcpo then does not sign in until you add "issuer" to the OAuth "client_metadata". The error says what to add, and the OAuth guide explains the setting.
+* 📐 **Limits for Extreme Tools and Calls**: When repeated shared definitions in the tools of one server add up to more than 20,000 fields, its later tools show fewer details. An argument with more than 1,000 alternatives accepts any value. A call with several hundred thousand objects gets status 413 when the tool describes the fields of each object. JSON in a text result with more than 2,500,000 values comes back as text. Tools with a name above 10,000 characters are left out.
+* ⏳ **Slow Servers Connect in the Background**: mcpo now connects all servers in the config file at the same time and waits up to 60 seconds for them. A server that needs longer answers with status 503 until it is ready. Open WebUI can miss its tools until you save the tool server connections again or restart Open WebUI. A server that needs another one from the same config file to be running first can now fail at the start.
+* 🔂 **Failed Calls Run Once**: mcpo no longer repeats a tool call when a remote server answers with a status such as 500 or 502 or drops the connection, because the tool may already have run. The next call gets a new connection.
+* 🔄 **Changed Servers Stay Available with Hot Reload**: With "--hot-reload", the old version of a changed server keeps answering until the new one is connected. If the new one never connects, the old one stays, so remove a server from the config file to stop it at once. Calls that are still running on a changed or removed server get 30 seconds to finish.
+* 🛑 **30 Seconds for Running Calls at Shutdown**: Running tool calls now get up to 30 seconds to finish when you stop mcpo, where they had no time limit, and mcpo also stops when a server hangs.
+* 🤫 **API Key Hidden from Local Servers**: Local servers no longer see the "MCPO_API_KEY" environment variable of mcpo.
+* 📨 **Only JSON Arguments**: Tool arguments sent with another content type now get status 415. Calls without a content type still work.
+* 📌 **Tested Library Versions Only**: mcpo now only installs the minor versions of "mcp", "httpx" and "httpcore" that it was tested with.
+* 🔌 **New Connections After One Second**: mcpo keeps an idle connection to a remote server for one second, because a call sent while the server closes the connection would fail. Calls further apart take about 0.1 seconds longer over a slow line.
+* 🧪 **"Try It Out" Behind a Proxy**: With specific origins in "--cors-allow-origins" and a proxy that changes the host name, "Try it out" on the docs page can get status 403 for tools without arguments. Add the address of the docs page to "--cors-allow-origins" in that case.
+* 📜 **Clearer Logs**: Further lines of a log message are now indented, so text from a server no longer looks like a line of mcpo. Messages above 20,000 characters are shortened in the middle. The "Server Startup Summary" is gone, and each server logs its own result.
+* 🧹 **Smaller Changes**: The answer with status 422 for wrong arguments has a slightly different shape and lists at most 20 errors, and the API description no longer lists that status. Servers that start the same package with "npx" start one after another, because starting them together could break the installation. The undocumented setting "client_header_forwarding" had no effect and is gone.
+
+### Fixed
+
+* 🚀 **One Hanging Server Blocked the Start**: When a server in the config file never answered, mcpo accepted no requests for at least five minutes, not even for the other servers. The other servers now work after 60 seconds at most, and mcpo gives up on the hanging one after 10 minutes.
+* 🤝 **One Failed Call Ended Other Calls**: When a remote server answered one call with an error, the other running calls to that server failed too. Now only that call fails.
+* 💥 **Crashes from Very Large Calls and Results**: A very large tool call or result could use up the memory and stop mcpo for everybody. mcpo now refuses it with an error that names the setting to change.
+* 🧩 **One Broken Tool Stopped Its Server**: A tool with a description that mcpo cannot read is now left out with a warning in the log, and the other tools of the server load. Tools with arguments named "model_config" or "model_dump" now work.
+* ⏱️ **Calls Waited for a Server That Was Gone**: When a remote server stops during a tool call, the caller now gets an error within seconds, where the call kept waiting.
+* 🔐 **Unreadable Errors with --strict-auth**: A website you allowed in "--cors-allow-origins" can now read why mcpo refused its API key, where the browser only showed a network error.
+
 ## [0.0.25] - 2026-12-31
 
 ### Changed
