@@ -326,7 +326,7 @@ def create_client_factory(trusted_urls: List[str], *, is_sse: bool = False) -> C
         options["limits"] = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=1)
         client = client_class(event_hooks={"request": [check_address], "response": [limit_response]}, **options)
         if "accept-encoding" not in httpx.Headers(options.get("headers")):
-            client.headers["accept-encoding"] = "identity"
+            client.headers["accept-encoding"] = "gzip"
         client._transport._pool._network_backend = AddressCheckBackend(is_allowed)
         return client
 
