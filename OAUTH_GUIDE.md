@@ -89,7 +89,9 @@ When you remove a client from the config, also delete the saved files in `~/.mcp
 
 - `client_id`: ID of a client registered with the provider. When set, mcpo uses it and skips dynamic registration
 - `client_secret`: Secret of that client, if the provider issued one
-- `issuer`: URL of the provider that issued the client (required with `client_secret`)
+- `issuer`: URL of the provider that issued the client (required with `client_secret`). Also set it in these cases:
+  - The login server is closer to mcpo than the MCP server, such as in your internal network or on the same machine
+  - mcpo says that the server names another issuer than its login
 - `client_name`: Display name for your client
 - `redirect_uris`: List of allowed redirect URIs
 - `grant_types`: OAuth grant types to request (typically `["authorization_code", "refresh_token"]`)
@@ -121,7 +123,8 @@ When you remove a client from the config, also delete the saved files in `~/.mcp
 ### File Storage (Recommended)
 - Tokens persist between MCPO restarts
 - Stored in `~/.mcpo/tokens/` with per-server isolation
-- Each server gets its own token file based on a hash of the server name
+- A saved sign-in belongs to the name and the address of a server, so you sign in again after you change one of them
+- Each server gets its own token file based on a hash of the server name and address
 
 ### Memory Storage
 - Tokens only exist for the current session
