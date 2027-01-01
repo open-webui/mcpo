@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * 🔐 **Unreadable Errors with --strict-auth**: A website you allowed in "--cors-allow-origins" can now read why mcpo refused its API key, where the browser only showed a network error.
 * 📄 **Tools Missing from Long Tool Lists**: When a server sends its tools in several pages, mcpo now shows the tools of all pages, where it only showed those of the first page.
 * 🔡 **Lowercase "bearer" with --strict-auth**: With "--strict-auth", mcpo now accepts "Bearer" and "Basic" in any letter case in the Authorization header, where it refused a correct key sent with "bearer".
+* 🪟 **Config Files Saved on Windows**: mcpo now starts when an editor saved the config file as "UTF-8 with BOM", and it reads special characters such as "ü" correctly on Windows. The config file must be saved as UTF-8.
 
 ## [0.0.25] - 2026-12-31
 
