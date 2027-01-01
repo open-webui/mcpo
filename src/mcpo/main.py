@@ -760,11 +760,24 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
     if instructions:
         app.description = instructions
 
-    if session_manager:
-        tools_result = await session_manager.run_session_operation(session.list_tools())
-    else:
-        tools_result = await session.list_tools()
-    tools = tools_result.tools
+    tools = []
+    cursor = None
+    seen_cursors = set()
+    while True:
+        operation = (
+            session.list_tools() if cursor is None else session.list_tools(cursor=cursor)
+        )
+        if session_manager:
+            page = await session_manager.run_session_operation(operation)
+        else:
+            page = await operation
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+        if cursor is None:
+            break
+        if cursor in seen_cursors:
+            raise ValueError("MCP server repeated a cursor while listing tools")
+        seen_cursors.add(cursor)
     
     # Filter out disabled tools
     disabled_tools = getattr(app.state, "disabled_tools", [])
