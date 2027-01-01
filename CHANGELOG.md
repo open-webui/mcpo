@@ -13,52 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-* 🔑 **Sign In Again to Servers with OAuth (Breaking)**: After this update, you have to sign in once more to every server that uses OAuth. Its tools are missing until you do.
+* 🔑 **Sign In Again to Servers with OAuth (Breaking)**: Sign in once more to every server with "oauth" in your config file. If "oauth" is not in there, you have nothing to do.
 
-  **Does this affect you?** Open your mcpo config file and search for "oauth". If the word is not there, you have nothing to do.
+  **On your own computer**: Update and start mcpo. Sign in within 5 minutes on the page that opens in your browser. Done.
 
-  #### mcpo runs on your own computer
-
-  1. Stop mcpo and update it, for example with "pip install --upgrade mcpo".
-  2. Start mcpo the way you always do. Your browser opens a sign-in page for every server with OAuth.
-  3. Sign in on every page. You have 5 minutes.
-  4. Wait until mcpo shows "Successfully connected to" with the name of each server. You are done.
-
-  #### mcpo runs in Docker
-
-  1. Stop your mcpo container.
-  2. Add the line with "use_loopback" to the "oauth" block of every server in your config file. Put a comma at the end of the line above it. It then looks like this:
-
-     ```json
-     "oauth": {
-       "server_url": "https://example.com",
-       "use_loopback": false
-     }
-     ```
-
-  3. Run these two commands. Replace "/path/to/config.json" with the path of your config file. If you already have a volume for "/home/mcpo/.mcpo", use its name for "mcpo-data". If you normally start mcpo with "--network" or "-e", add these options to the second command too.
-
+  **In Docker**:
+  1. Add `"use_loopback": false` to the "oauth" block in your config file.
+  2. Stop mcpo and run this with the path of your config file:
      ```bash
-     docker pull ghcr.io/open-webui/mcpo:main
-     docker run --rm -it -v mcpo-data:/home/mcpo/.mcpo -v /path/to/config.json:/config.json ghcr.io/open-webui/mcpo:main --config /config.json
+     docker run --rm -it --pull always -v mcpo-data:/home/mcpo/.mcpo -v /path/to/config.json:/config.json ghcr.io/open-webui/mcpo:main --config /config.json
      ```
+  3. Open the link it shows and sign in. Your browser then shows an error page, which is normal. Copy the address of that page, paste it into the window with mcpo and press Enter.
+  4. When you see "Successfully connected to", press Ctrl+C. Start mcpo as always, but add "-v mcpo-data:/home/mcpo/.mcpo".
 
-  4. mcpo shows a link. Open it in any browser and sign in. You have 10 minutes for all servers together.
-  5. Your browser then shows an error such as "This site can't be reached". **This is normal.** Copy the whole address from the address bar. It starts with "http://localhost:3030/callback".
-  6. Go back to the window with mcpo, paste the address and press Enter. If you have more servers with OAuth, mcpo shows the next link.
-  7. Wait until mcpo shows "Successfully connected to" with the name of each server. Then press Ctrl+C.
-  8. Start mcpo the way you always do, but with "-v mcpo-data:/home/mcpo/.mcpo" in the command. mcpo now remembers your sign-in.
-
-  #### mcpo runs on a server without a screen and without Docker
-
-  Update mcpo and add "use_loopback" as in step 2 for Docker. Start mcpo in a terminal and follow steps 4 to 7 for Docker. Then start mcpo the way you always do.
-
-  #### If something goes wrong
-
-  * **You were too slow**: Stop mcpo, start it again and sign in.
-  * **The tools are missing in Open WebUI**: Restart Open WebUI.
-  * **You may want to go back to 0.0.25**: Before you update, copy the folder "~/.mcpo/tokens", because mcpo deletes the old sign-ins in it. Put the copy back after you install 0.0.25 again.
-
+  If the tools are missing in Open WebUI afterwards, restart it. To be able to go back to 0.0.25, copy "~/.mcpo/tokens" before you update.
 * 🏠 **New Address, New Sign-In**: When you change the address of a server with OAuth, mcpo now asks you to sign in again. The sign-in for the earlier address stays in "~/.mcpo/tokens/" until you delete it.
 * 📏 **Size Limit for Calls and Results (Breaking)**: This only affects you if a tool call or the result of a remote server is larger than 20 MB or has more than 1,000,000 values, such as numbers or texts. Such a call now fails, and a call that is too large gets status 413. Set "MAX_MESSAGE_SIZE_MB" to a higher number to raise both limits. Results of local servers have no size limit. A result above the limit from an SSE server also ends the other running calls to that server. A server handles up to five calls of 20 MB at once and answers further calls above 100 kB with status 503. A call counts until its tool answers, even after the caller has hung up.
 * 🛂 **Login Servers in an Internal Network Need an Issuer (Breaking)**: This only affects you if your MCP server is on the internet and its login server is in your internal network or on the mcpo machine, or if the server names an issuer that differs from its login server. mcpo then does not sign in until you add "issuer" to the OAuth "client_metadata". The error says what to add, and the OAuth guide explains the setting.
