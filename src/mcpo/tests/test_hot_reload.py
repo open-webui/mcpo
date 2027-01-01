@@ -120,6 +120,7 @@ async def test_reload_config_handler():
     app.state.servers = {"old_server": FastAPI()}
     app.state.starting_servers = {}
     app.state.running_servers = {}
+    app.state.stopping_servers = []
 
     new_config = {"mcpServers": {"new_server": {"command": "echo", "args": ["new"]}}}
 

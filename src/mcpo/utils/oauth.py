@@ -348,9 +348,11 @@ async def create_oauth_provider(
                 CallbackServer.forget_callback(callback_port, sign_in["state"])
     else:
         # Manual copy/paste flow
+        login_url = ""
+
         async def redirect_handler(url: str) -> None:
-            await terminal_lock.acquire()
-            print(f"\n\nPlease visit this URL to authorize {server_name}:\n{url}\n")
+            nonlocal login_url
+            login_url = url
 
         async def callback_handler() -> Tuple[str, Optional[str]]:
             loop = asyncio.get_running_loop()
@@ -364,11 +366,10 @@ async def create_oauth_provider(
                     error = ConnectionError(f"No terminal to read the callback URL from: {e}")
                     loop.call_soon_threadsafe(lambda: line.done() or line.set_exception(error))
 
-            threading.Thread(target=read_callback_url, daemon=True).start()
-            try:
+            async with terminal_lock:
+                print(f"\n\nPlease visit this URL to authorize {server_name}:\n{login_url}\n")
+                threading.Thread(target=read_callback_url, daemon=True).start()
                 callback_url = await line
-            finally:
-                terminal_lock.release()
             query = parse_qs(urlparse(callback_url).query)
             return provider.get_authorization_code({key: values[0] for key, values in query.items()})
 

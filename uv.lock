@@ -471,6 +471,8 @@ source = { editable = "." }
 dependencies = [
     { name = "click" },
     { name = "fastapi" },
+    { name = "httpcore" },
+    { name = "httpx" },
     { name = "mcp", extra = ["cli"] },
     { name = "passlib", extra = ["bcrypt"] },
     { name = "pydantic" },
@@ -491,8 +493,10 @@ dev = [
 requires-dist = [
     { name = "click", specifier = ">=8.1.8" },
     { name = "fastapi", specifier = ">=0.115.12" },
-    { name = "mcp", specifier = ">=1.30.0,<2" },
-    { name = "mcp", extras = ["cli"], specifier = ">=1.30.0,<2" },
+    { name = "httpcore", specifier = ">=1.0.9,<1.1" },
+    { name = "httpx", specifier = ">=0.28.1,<0.30" },
+    { name = "mcp", specifier = ">=1.30.0,<1.31" },
+    { name = "mcp", extras = ["cli"], specifier = ">=1.30.0,<1.31" },
     { name = "passlib", extras = ["bcrypt"], specifier = ">=1.7.4" },
     { name = "pydantic", specifier = ">=2.11.1" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.1" },

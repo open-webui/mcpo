@@ -11,8 +11,10 @@ requires-python = ">=3.11"
 dependencies = [
     "click>=8.1.8",
     "fastapi>=0.115.12",
-    "mcp>=1.30.0,<2",
-    "mcp[cli]>=1.30.0,<2",
+    "httpcore>=1.0.9,<1.1",
+    "httpx>=0.28.1,<0.30",
+    "mcp>=1.30.0,<1.31",
+    "mcp[cli]>=1.30.0,<1.31",
     "passlib[bcrypt]>=1.7.4",
     "pydantic>=2.11.1",
     "pyjwt[crypto]>=2.10.1",

@@ -1,8 +1,8 @@
+import contextlib
 import logging
 import json
 import math
 import os
-import re
 import traceback
 from collections import Counter
 from typing import (
@@ -35,8 +35,9 @@ from mcp.types import (
 
 from mcp.shared.exceptions import McpError
 
-from pydantic import BaseModel, FailFast, Field, ValidationError, ValidationInfo, create_model, model_validator
+from pydantic import BaseModel, FailFast, Field, ValidationError, create_model
 from pydantic.fields import FieldInfo
+from pydantic_core import to_json
 
 MCP_ERROR_TO_HTTP_STATUS = {
     PARSE_ERROR: 400,
@@ -61,10 +62,8 @@ SCHEMA_CONSTRAINT_KEYS = (
 )
 
 MAX_SCHEMA_PROPERTIES = 5_000
-MAX_SERVER_PROPERTIES = 20_000
-MAX_TOOLS = 2_000
-MAX_UNION_OPTIONS = 100
-MAX_DEFAULT_LENGTH = 10_000
+MAX_REPEATED_PROPERTIES = 20_000
+MAX_UNION_OPTIONS = 1_000
 MAX_ARGUMENT_ERRORS = 20
 try:
     MAX_MESSAGE_SIZE_MB = float(os.getenv("MAX_MESSAGE_SIZE_MB") or 20)
@@ -74,8 +73,8 @@ if not 0 < MAX_MESSAGE_SIZE_MB < math.inf:
     raise ValueError("MAX_MESSAGE_SIZE_MB must be a number above 0, such as 20")
 MAX_MESSAGE_BYTES = int(MAX_MESSAGE_SIZE_MB * 1_000_000)
 MAX_RUNNING_ARGUMENT_BYTES = 5 * MAX_MESSAGE_BYTES
-MAX_JSON_VALUES = max(500_000, MAX_MESSAGE_BYTES // 40)
-MAX_RESULT_VALUES = 2 * MAX_JSON_VALUES
+MAX_MESSAGE_VALUES = max(1_000_000, MAX_MESSAGE_BYTES // 20)
+MAX_RESULT_VALUES = 5 * MAX_MESSAGE_VALUES // 2
 MAX_ARGUMENT_PROPERTIES = 3_000_000
 
 logger = logging.getLogger(__name__)
@@ -157,24 +156,28 @@ def process_tool_response(result: CallToolResult) -> list:
 def count_json_values(text: bytes) -> int:
     """Count the values in JSON, as they take far more memory than their few bytes."""
     text = text.replace(b"\\\\", b"").replace(b'\\"', b"")
-    texts = text.count(b'"') // 2
-    if texts > MAX_RESULT_VALUES:
-        return texts
-    text = re.sub(rb'"[^"]*"?', b"", text)
-    return sum(text.count(mark) for mark in (b"{", b"[", b":", b","))
+    value_count = text.count(b'"') // 2
+    if value_count > MAX_RESULT_VALUES:
+        return value_count
+    value_count = 0
+    is_string = False
+    for start in range(0, len(text), 1_000_000):
+        parts = text[start : start + 1_000_000].split(b'"')
+        outside_strings = b"".join(parts[1 if is_string else 0 :: 2])
+        value_count += sum(outside_strings.count(mark) for mark in (b"{", b"[", b":", b","))
+        is_string ^= len(parts) % 2 == 0
+    return value_count
 
 
 class ToolModel(BaseModel):
     """Counts the properties mcpo fills in, as a few bytes could take all memory."""
 
-    @model_validator(mode="after")
-    def _count_properties(self, info: ValidationInfo) -> "ToolModel":
-        if info.context:
-            info.context["property_count"] += type(self).__property_count__
-            if info.context["property_count"] > MAX_ARGUMENT_PROPERTIES:
+    def model_post_init(self, context: Any) -> None:
+        if context:
+            context["property_count"] += type(self).__property_count__
+            if context["property_count"] > MAX_ARGUMENT_PROPERTIES:
                 message = "The arguments have too many objects with too many properties, also counting unset ones"
                 raise HTTPException(status_code=413, detail={"message": message})
-        return self
 
     @classmethod
     def __pydantic_init_subclass__(cls, **options: Any) -> None:
@@ -183,8 +186,8 @@ class ToolModel(BaseModel):
 
 
 def name_needs_alias(name: str) -> bool:
-    """Check if a field name needs aliasing (if it starts with '_')."""
-    return name.startswith("_")
+    """Check if a field name needs aliasing (if it starts with '_' or 'model_')."""
+    return name.startswith(("_", "model_"))
 
 
 def generate_alias_name(original_name: str, existing_names: set) -> str:
@@ -192,7 +195,7 @@ def generate_alias_name(original_name: str, existing_names: set) -> str:
     Generate an alias field name by stripping unwanted chars, and avoiding conflicts with existing names.
 
     Args:
-        original_name: The original field name (should start with '_')
+        original_name: The original field name (should start with '_' or 'model_')
         existing_names: Set of existing names to avoid conflicts with
 
     Returns:
@@ -274,9 +277,6 @@ def _process_schema_property(
     prop_desc = prop_schema.get("description", "")
 
     default_value = ... if is_required else prop_schema.get("default", None)
-    # Every object without the property would get its own copy, so the server fills it in
-    if default_value is not ... and len(json.dumps(default_value)) > MAX_DEFAULT_LENGTH:
-        default_value = None
     pydantic_field = Field(default=default_value, description=prop_desc)
 
     if "const" in prop_schema:
@@ -466,12 +466,11 @@ def dump_tool_arguments(value: Any) -> Any:
     return value
 
 
-async def read_tool_arguments(
-    endpoint_name: str, form_model: Optional[Type[BaseModel]], request: Request
-) -> Dict[str, Any]:
+async def read_tool_arguments(form_model: Optional[Type[BaseModel]], request: Request) -> Dict[str, Any]:
     """Read the arguments of a tool call and check that they can be sent on."""
-    is_json = request.headers.get("content-type", "").partition(";")[0].strip().lower().endswith("json")
     origin = request.headers.get("origin")
+    content_type = request.headers.get("content-type", "" if origin else "application/json")
+    is_json = content_type.partition(";")[0].strip().lower().endswith("json")
     allowed_origins = getattr(request.app.state, "cors_allow_origins", None) or ["*"]
     # Browsers send other types to foreign websites without asking for permission
     is_foreign = (
@@ -481,7 +480,10 @@ async def read_tool_arguments(
         and urlsplit(origin).netloc != request.headers.get("host")
         and request.headers.get("sec-fetch-site") != "same-origin"
     )
-    message = f"The arguments are larger than {MAX_MESSAGE_SIZE_MB:g} MB or have more than {MAX_RESULT_VALUES} values"
+    message = (
+        f"The arguments are larger than {MAX_MESSAGE_SIZE_MB:g} MB or have more than {MAX_MESSAGE_VALUES} values, "
+        "MAX_MESSAGE_SIZE_MB raises both"
+    )
     too_large = HTTPException(status_code=413, detail={"message": message})
     body = bytearray()
     if form_model:
@@ -505,32 +507,36 @@ async def read_tool_arguments(
         if is_busy:
             message = "Too many large calls are running on this server, try again later"
             raise HTTPException(status_code=503, detail={"message": message})
-    if not is_json and (body or is_foreign):
+    if is_foreign and not is_json:
+        message = f"{origin} is not in --cors-allow-origins"
+        raise HTTPException(status_code=403, detail={"message": message})
+    if not is_json and body:
         raise HTTPException(status_code=415, detail={"message": "Content-Type must be application/json"})
-    if count_json_values(body) > MAX_RESULT_VALUES:
+    with contextlib.suppress(UnicodeError):
+        body = body.decode(json.detect_encoding(body)).encode()
+    if count_json_values(body) > MAX_MESSAGE_VALUES:
         raise too_large
     if not form_model:
         return {}
     try:
-        form_data = form_model.model_validate(json.loads(body.decode("utf-8-sig")), context={"property_count": 0})
+        form_data = form_model.model_validate(json.loads(body), context={"property_count": 0})
         arguments = dump_tool_arguments(form_data)
         # The SDK closes the connection for everyone when it can't encode a message
-        types.JSONRPCMessage(
-            types.JSONRPCRequest(
-                jsonrpc="2.0",
-                id=0,
-                method="tools/call",
-                params={"name": endpoint_name, "arguments": arguments},
-            )
-        ).model_dump_json(by_alias=True, exclude_none=True)
+        to_json({"params": {"arguments": arguments}})
     except ValidationError as e:
-        errors = e.errors(include_url=False, include_context=False, include_input=False)[:MAX_ARGUMENT_ERRORS]
+        errors = e.errors(include_url=False, include_context=False, include_input=len(body) <= 10_000)
         detail = [
-            {"type": error["type"], "loc": ["body", *error["loc"]], "msg": error["msg"][:1_000]} for error in errors
+            {**error, "loc": ["body", *error["loc"]], "msg": error["msg"][:1_000]}
+            for error in errors[:MAX_ARGUMENT_ERRORS]
         ]
+        try:
+            json.dumps(detail, allow_nan=False, ensure_ascii=False).encode()
+        except ValueError:
+            detail = [{key: value for key, value in error.items() if key != "input"} for error in detail]
         raise HTTPException(status_code=422, detail=detail)
-    except (ValueError, RecursionError):
-        raise HTTPException(status_code=422, detail={"message": "The body is not valid JSON"})
+    except (ValueError, RecursionError) as e:
+        message = f"The body is not valid JSON: {e}" if body.strip() else "The body is empty, send at least {}"
+        raise HTTPException(status_code=422, detail={"message": message})
     return arguments
 
 
@@ -563,10 +569,10 @@ def get_tool_handler(endpoint_name: str, form_model: Optional[Type[BaseModel]] =
             except (ClosedResourceError, McpError) as e:
                 if isinstance(e, McpError) and not _is_session_terminated(e):
                     status = pop_http_status(e)
-                    if status not in (None, 400, 401, 403, 410, 429, 503):
-                        # The tool may have run, so only the next call gets a new session
-                        session_manager.failed_session = session
                     if status not in (400, 401, 403, 410, 429, 503):
+                        if status:
+                            # The tool may have run, so only the next call gets a new session
+                            session_manager.failed_session = session
                         raise
                 logger.warning(
                     "Session closed/terminated during call to '%s'; attempting reconnect",
@@ -577,7 +583,8 @@ def get_tool_handler(endpoint_name: str, form_model: Optional[Type[BaseModel]] =
                 try:
                     return await _invoke(session)
                 except McpError as e:
-                    pop_http_status(e)
+                    if pop_http_status(e):
+                        session_manager.failed_session = session
                     raise
 
         session = getattr(request.app.state, "session", None)
@@ -593,7 +600,7 @@ def get_tool_handler(endpoint_name: str, form_model: Optional[Type[BaseModel]] =
         session_manager = getattr(request.app.state, "session_manager", None)
         request.state.argument_bytes = 0
         try:
-            arguments = await read_tool_arguments(endpoint_name, form_model, request)
+            arguments = await read_tool_arguments(form_model, request)
             logger.info("Calling endpoint: %s", endpoint_name)
             logger.debug("Arguments for %s: %s", endpoint_name, arguments)
             result = await call_tool_with_reconnect(request, arguments)

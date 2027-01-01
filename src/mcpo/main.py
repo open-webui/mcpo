@@ -16,12 +16,13 @@ from urllib.parse import unquote, urljoin
 import uvicorn
 from anyio import ClosedResourceError
 from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import FailFast, create_model
 from pydantic.json_schema import models_json_schema
-from starlette.routing import Mount, Route
+from starlette.routing import Mount, Route, compile_path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
@@ -38,8 +39,9 @@ from mcp.types import (
 
 from mcpo.utils.auth import APIKeyMiddleware, get_verify_api_key
 from mcpo.utils.main import (
-    MAX_SERVER_PROPERTIES,
-    MAX_TOOLS,
+    MAX_REPEATED_PROPERTIES,
+    MAX_SCHEMA_PROPERTIES,
+    count_json_values,
     get_model_fields,
     get_tool_handler,
     normalize_server_type,
@@ -62,6 +64,7 @@ CALL_DRAIN_TIMEOUT = 30
 REPLACED_CONNECTION_TIMEOUT = 300
 PACKAGE_INSTALL_TIMEOUT = 30
 MAX_LOG_LENGTH = 20_000
+MAX_TOOL_NAME_LENGTH = 10_000
 
 
 class SafeLogFormatter(logging.Formatter):
@@ -69,10 +72,11 @@ class SafeLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         text = super().format(record)
+        text = text.replace("\n", "\n    ")
+        text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", lambda match: repr(match[0])[1:-1], text)
         if len(text) > MAX_LOG_LENGTH:
             text = f"{text[: MAX_LOG_LENGTH // 2]} [...] {text[-MAX_LOG_LENGTH // 2 :]}"
-        text = text.replace("\n", "\n    ")
-        return re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", lambda match: repr(match[0])[1:-1], text)
+        return text
 
 
 class GracefulShutdown:
@@ -93,11 +97,11 @@ class GracefulShutdown:
         task.add_done_callback(self.tasks.discard)
 
 
-class StrictCallToolResult(CallToolResult):
+class StrictCallToolResult(CallToolResult, title="CallToolResult"):
     content: Annotated[List[ContentBlock], FailFast()]
 
 
-class StrictListToolsResult(ListToolsResult):
+class StrictListToolsResult(ListToolsResult, title="ListToolsResult"):
     tools: Annotated[List[Tool], FailFast()]
 
 
@@ -507,7 +511,6 @@ def create_sub_app(
     # Store OAuth configuration if present
     sub_app.state.oauth_config = server_cfg.get("oauth")
 
-
     return sub_app
 
 
@@ -583,6 +586,7 @@ async def run_server(
     started: asyncio.Event,
     stop: asyncio.Event,
     earlier_start: Optional[asyncio.Event],
+    start_delay: float,
 ) -> None:
     """Keep one MCP server connected until it is stopped."""
     logger.info("Initiating connection for server: %r...", server_name)
@@ -591,6 +595,7 @@ async def run_server(
     if server_name not in main_app.state.running_servers:
         mount_server(main_app, main_app.state.path_prefix, server_name, sub_app)
     try:
+        await asyncio.sleep(start_delay)
         if earlier_start:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(PACKAGE_INSTALL_TIMEOUT):
@@ -608,24 +613,23 @@ async def run_server(
             update_server_list(main_app)
             started.set()
             if earlier:
-                deadline = time.monotonic() + CALL_DRAIN_TIMEOUT
-                while (
-                    earlier_app.state.session_manager
-                    and earlier_app.state.session_manager.running_calls
-                    and time.monotonic() < deadline
-                    and not stop.is_set()
-                ):
-                    await asyncio.sleep(0.5)
                 await stop_tasks([earlier])
             await stop.wait()
-    except Exception as e:
+            deadline = time.monotonic() + CALL_DRAIN_TIMEOUT
+            while sub_app.state.session_manager.running_calls and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+    except (Exception, asyncio.CancelledError) as e:
+        is_starting = main_app.state.starting_servers.get(server_name, (None,))[0] is asyncio.current_task()
+        if isinstance(e, asyncio.CancelledError) and not is_starting:
+            raise
         while isinstance(e, ExceptionGroup):
             e = e.exceptions[0]
         reason = str(e) or ("no answer in time" if isinstance(e, TimeoutError) else "no details")
-        logger.error("Failed to connect to server %r: %s: %s", server_name, type(e).__name__, reason)
-        if server_name in main_app.state.running_servers:
+        action = "disconnect from" if started.is_set() else "connect to"
+        logger.error("Failed to %s server %r: %s: %s", action, server_name, type(e).__name__, reason)
+        if server_name in main_app.state.running_servers and not started.is_set():
             logger.warning("Server %r keeps running with its earlier config", server_name)
-        if main_app.state.starting_servers.get(server_name, (None,))[0] is asyncio.current_task():
+        if is_starting:
             del main_app.state.starting_servers[server_name]
             sub_app.router.routes.remove(connecting_route)
     finally:
@@ -640,14 +644,13 @@ async def start_servers(main_app: FastAPI, servers: Dict[str, tuple], timeout: f
         started, stop = asyncio.Event(), asyncio.Event()
         # npx breaks a package that two servers install at the same time
         earlier_start = None
-        words = [str(word) for word in [server_cfg.get("command"), *(server_cfg.get("args") or [])]]
-        for position, word in enumerate(words[:3]):
-            if os.path.basename(word) in ("npx", "npx.cmd"):
-                package = next((word for word in words[position + 1 :] if not word.startswith("-")), None)
-                earlier_start = package_starts.get(package)
-                package_starts.setdefault(package, started)
+        command_line = " ".join(str(word) for word in [server_cfg.get("command"), *(server_cfg.get("args") or [])])
+        package = re.search(r"\b(?:npx(?:\.cmd)?|npm exec)\s+(?:-\S+\s+)*([^-\s]\S*)", command_line)
+        if package:
+            earlier_start = package_starts.get(package[1])
+            package_starts.setdefault(package[1], started)
         task = asyncio.create_task(
-            run_server(main_app, server_name, server_cfg, sub_app, started, stop, earlier_start)
+            run_server(main_app, server_name, server_cfg, sub_app, started, stop, earlier_start, 0.1 * len(starting))
         )
         main_app.state.starting_servers[server_name] = (task, stop, server_cfg)
         starting.append(started.wait())
@@ -666,19 +669,21 @@ async def stop_tasks(servers: List[tuple]) -> None:
         await asyncio.wait([task for task, _ in servers], timeout=3 * SHUTDOWN_TIMEOUT)
 
 
-async def stop_servers(main_app: FastAPI, server_names: List[str]) -> None:
-    """Disconnect and unmount MCP servers."""
-    running = []
+def stop_servers(main_app: FastAPI, server_names: List[str]) -> None:
+    """Unmount MCP servers. They disconnect in the background after their running calls."""
+    stopping = [server for server in main_app.state.stopping_servers if not server[0].done()]
     for server_name in server_names:
         if server_name in main_app.state.starting_servers:
             task, stop, _ = main_app.state.starting_servers.pop(server_name)
             task.cancel()
-            running.append((task, stop))
+            stopping.append((task, stop))
         unmount_server(main_app, server_name)
         logger.info("Unmounted server: %r", server_name)
         if server_name in main_app.state.running_servers:
-            running.append(main_app.state.running_servers.pop(server_name))
-    await stop_tasks(running)
+            stopping.append(main_app.state.running_servers.pop(server_name))
+    for _, stop in stopping:
+        stop.set()
+    main_app.state.stopping_servers = stopping
 
 
 async def reload_config_handler(main_app: FastAPI, new_config_data: Dict[str, Any]):
@@ -725,7 +730,7 @@ async def reload_config_handler(main_app: FastAPI, new_config_data: Dict[str, An
             running_app.openapi_schema = None
             running_configs.pop(server_name, None)
     await start_servers(main_app, changed, 0)
-    await stop_servers(main_app, removed)
+    stop_servers(main_app, removed)
     update_server_list(main_app)
     logger.info("Config reload completed")
 
@@ -770,49 +775,61 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
         if filtered_count > 0:
             logger.info(f"Filtered out {filtered_count} tool(s) for server '{app.title}': {disabled_tools}")
 
-    if len(tools) > MAX_TOOLS:
-        logger.warning("Showing only %s of %s tools of server %r", MAX_TOOLS, len(tools), app.title)
-        tools = tools[:MAX_TOOLS]
-    property_count = 0
+    repeated_properties = 0
     endpoints = []
     for tool in tools:
         endpoint_name = tool.name
         # Some clients drop whitespace from an address and resolve its dot segments
         path = unquote(re.sub(r"[\x00-\x20]", "", endpoint_name))
-        if (
-            ".." in re.split(r"[/\\?#]", path)
-            or len(endpoint_name) > 128
-            or re.search(r"[{}\x00-\x1f\x7f-\x9f]", endpoint_name)
-        ):
-            logger.warning("Skipped tool %r of server %r, its name is not allowed", endpoint_name[:128], app.title)
+        if ".." in re.split(r"[/\\?#]", path):
+            logger.warning(f"Skipped tool {endpoint_name!r} for server '{app.title}': '..' is not allowed in its name")
+            continue
+        if len(endpoint_name) > MAX_TOOL_NAME_LENGTH:
+            logger.warning("Skipped tool %r of server %r, its name is too long", endpoint_name[:200], app.title)
             continue
 
-        if property_count > MAX_SERVER_PROPERTIES:
-            logger.warning("Skipped the tools of server %r from %r on, they are too large", app.title, endpoint_name)
-            break
         await asyncio.sleep(0)
+        try:
+            compile_path(f"/{endpoint_name}")
+        except (ValueError, AssertionError) as e:
+            logger.warning("Skipped tool %r of server %r, its name is not allowed: %s", endpoint_name, app.title, e)
+            continue
         models = []
-        property_counter = Counter()
+        is_over_limit = repeated_properties > MAX_REPEATED_PROPERTIES
+        property_counter = Counter(properties=MAX_SCHEMA_PROPERTIES if is_over_limit else 0)
         for kind, schema in (("form", tool.inputSchema), ("response", tool.outputSchema or {})):
             model_name = f"{endpoint_name}_{kind}_model"
             try:
                 fields = get_model_fields(
                     model_name, schema.get("properties", {}), schema.get("required", []), schema, property_counter
                 )
-                model = create_model(model_name, **fields) if fields else None
-                if model:
-                    json.dumps(model.model_json_schema(), ensure_ascii=False, allow_nan=False).encode()
-                models.append(model)
+                models.append(create_model(model_name, **fields) if fields else None)
             except Exception as e:
                 logger.warning("Skipped tool %r of server %r, its schema is broken: %s", endpoint_name, app.title, e)
                 break
-        property_count += property_counter["properties"]
+        if not is_over_limit:
+            written_values = count_json_values(json.dumps([tool.inputSchema, tool.outputSchema]).encode())
+            repeated_properties += max(property_counter["properties"] - written_values, 0)
         if len(models) == 2:
             endpoints.append((tool, *models))
 
-    used_models = [(form_model, "validation") for _, form_model, _ in endpoints if form_model]
-    used_models += [(response_model, "serialization") for _, _, response_model in endpoints if response_model]
-    references, definitions = models_json_schema(used_models, ref_template="#/components/schemas/{model}")
+    def describe_models(endpoints: List[tuple]) -> tuple:
+        used_models = [(form_model, "validation") for _, form_model, _ in endpoints if form_model]
+        used_models += [(response_model, "serialization") for _, _, response_model in endpoints if response_model]
+        description = models_json_schema(used_models, ref_template="#/components/schemas/{model}")
+        json.dumps(description[1], ensure_ascii=False, allow_nan=False).encode()
+        return description
+
+    try:
+        references, definitions = describe_models(endpoints)
+    except (ValueError, RecursionError):
+        for endpoint in list(endpoints):
+            try:
+                describe_models([endpoint])
+            except (ValueError, RecursionError) as e:
+                logger.warning("Skipped tool %r of server %r, its schema is broken: %s", endpoint[0].name, app.title, e)
+                endpoints.remove(endpoint)
+        references, definitions = describe_models(endpoints)
     for tool, form_model, response_model in endpoints:
         tool_options = {}
         if form_model:
@@ -834,11 +851,12 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
             **tool_options,
         )(get_tool_handler(tool.name, form_model))
 
+    tool_schemas = jsonable_encoder(definitions.get("$defs", {}), exclude_none=True)
     create_openapi = app.openapi
 
     def openapi() -> Dict[str, Any]:
         spec = create_openapi()
-        spec.setdefault("components", {}).setdefault("schemas", {}).update(definitions.get("$defs", {}))
+        spec.setdefault("components", {}).setdefault("schemas", {}).update(tool_schemas)
         return spec
 
     app.openapi = openapi
@@ -869,7 +887,8 @@ async def lifespan(app: FastAPI):
         if not app.state.running_servers and not app.state.starting_servers:
             logger.error("No MCP servers could be reached.")
         yield
-        await stop_servers(app, list({**app.state.servers, **app.state.starting_servers}))
+        stop_servers(app, list({**app.state.servers, **app.state.starting_servers}))
+        await stop_tasks(app.state.stopping_servers)
     else:
         # This is a sub-app's lifespan
         app.state.is_connected = False
@@ -1080,6 +1099,7 @@ async def run(
         main_app.state.servers = {}
         main_app.state.starting_servers = {}
         main_app.state.running_servers = {}
+        main_app.state.stopping_servers = []
         main_app.state.description = description
         mount_config_servers(
             main_app,

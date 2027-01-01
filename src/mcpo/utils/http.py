@@ -12,10 +12,10 @@ import httpcore
 import httpx
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared._httpx_utils import next_request_within_origin, redirect_location
-from mcp.types import INTERNAL_ERROR, JSONRPCMessage
+from mcp.types import INTERNAL_ERROR, JSONRPCError, JSONRPCMessage, JSONRPCResponse
 
 from mcpo.utils.main import (
-    MAX_JSON_VALUES,
+    MAX_MESSAGE_VALUES,
     MAX_MESSAGE_BYTES,
     MAX_MESSAGE_SIZE_MB,
     MAX_RESULT_VALUES,
@@ -23,8 +23,11 @@ from mcpo.utils.main import (
 )
 
 RESPONSE_TOO_LARGE = (
-    f"The answer of the MCP server is larger than {MAX_MESSAGE_SIZE_MB:g} MB or has more than {MAX_JSON_VALUES} values"
+    f"The answer of the MCP server is larger than {MAX_MESSAGE_SIZE_MB:g} MB or has more than {MAX_MESSAGE_VALUES} "
+    "values, MAX_MESSAGE_SIZE_MB raises both"
 )
+EVENT_STREAM_ANSWER_TIMEOUT = 300
+EVENT_ID = re.compile(rb"(?:^|[\r\n])id: ?[^\s]")
 EVENT_END = re.compile(rb"\r\n\r\n|\n\n|\r\r|\n\r\n")
 
 
@@ -45,7 +48,7 @@ async def resolve_address(url: httpx.URL) -> Optional[ipaddress._BaseAddress]:
     """Return the most internal address of a host, None if its name is not known here."""
     try:
         addresses = await asyncio.get_running_loop().getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     return min((ipaddress.ip_address(address[0]) for *_, address in addresses), key=get_network_level)
 
@@ -103,7 +106,7 @@ def limit_message(text: bytes) -> bytes:
                 text = json.dumps(message, separators=(",", ":"), ensure_ascii=False).encode()
         except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
             pass
-    if len(text) > MAX_MESSAGE_BYTES or count_json_values(text) > MAX_JSON_VALUES:
+    if len(text) > MAX_MESSAGE_BYTES or count_json_values(text) > MAX_MESSAGE_VALUES:
         raise httpx.DecodingError(RESPONSE_TOO_LARGE)
     return text
 
@@ -118,14 +121,14 @@ async def read_events(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
             event = bytes(waiting[: end.end()])
             del waiting[: end.end()]
             position = 0
-            if event.count(b"\n") + event.count(b"\r") > MAX_JSON_VALUES:
+            if event.count(b"\n") + event.count(b"\r") > MAX_MESSAGE_VALUES:
                 raise httpx.DecodingError(RESPONSE_TOO_LARGE)
             lines = event.splitlines()
             data = b"\n".join(line[5:].removeprefix(b" ") for line in lines if line.startswith(b"data:"))
             if b'"structuredContent"' in data:
                 lines = [line for line in lines if line and not line.startswith(b"data:")]
                 event = b"\n".join([*lines, b"data: " + limit_message(data).replace(b"\n", b"\ndata: ")]) + b"\n\n"
-            elif len(event) > MAX_MESSAGE_BYTES or count_json_values(data) > MAX_JSON_VALUES:
+            elif len(event) > MAX_MESSAGE_BYTES or count_json_values(data) > MAX_MESSAGE_VALUES:
                 raise httpx.DecodingError(RESPONSE_TOO_LARGE)
             yield event
             await asyncio.sleep(0)
@@ -152,36 +155,7 @@ def is_response_to(body: bytes, call_id: Any) -> bool:
         message = JSONRPCMessage.model_validate_json(body).root
     except ValueError:
         return False
-    return str(getattr(message, "id", None)) == str(call_id)
-
-
-async def read_call_response(chunks: AsyncIterator[bytes], call_id: Any, is_event_stream: bool) -> AsyncIterator[bytes]:
-    """Pass the answer to a call on, or an error in its place so that the caller doesn't wait."""
-    message = "The MCP server sent no answer"
-    can_resume = False
-    last_bytes = b"\n"
-    try:
-        async for chunk in chunks:
-            if is_event_stream:
-                can_resume = can_resume or b"\nid:" in last_bytes + chunk
-                last_bytes = (last_bytes + chunk)[-3:]
-            else:
-                if not is_response_to(chunk, call_id):
-                    break
-            yield chunk
-            if not is_event_stream:
-                return
-        else:
-            if can_resume:
-                return
-        if not is_event_stream:
-            message = "The MCP server sent an answer that is not valid"
-    except httpx.HTTPError as e:
-        if can_resume and isinstance(e, httpx.TransportError):
-            return
-        message = str(e) or f"The connection to the MCP server failed: {type(e).__name__}"
-    error = create_error(call_id, message)
-    yield b"\n\nevent: message\ndata: " + error + b"\n\n" if is_event_stream else error
+    return isinstance(message, (JSONRPCResponse, JSONRPCError)) and str(message.id) == str(call_id)
 
 
 class StreamableHTTPClient(httpx.AsyncClient):
@@ -190,6 +164,7 @@ class StreamableHTTPClient(httpx.AsyncClient):
     def __init__(self, **options: Any):
         super().__init__(**options)
         self.stream_starts: deque = deque(maxlen=100)
+        self.has_event_stream = False
 
     async def send(self, request: httpx.Request, **options: Any) -> httpx.Response:
         is_event_stream = request.method == "GET" and "text/event-stream" in request.headers.get("accept", "")
@@ -204,17 +179,26 @@ class StreamableHTTPClient(httpx.AsyncClient):
             and "last-event-id" not in request.headers
         ):
             # Only a call may open a sign-in
-            tokens = self.auth.context.current_tokens
-            if tokens:
-                request.headers["Authorization"] = f"Bearer {tokens.access_token}"
-            options["auth"] = httpx.Auth()
+            context = self.auth.context
+            if context.is_token_valid() or not context.can_refresh_token():
+                if context.current_tokens:
+                    request.headers["Authorization"] = f"Bearer {context.current_tokens.access_token}"
+                options["auth"] = httpx.Auth()
 
         call_id = None
+        is_tool_call = False
+        opens_event_stream = is_event_stream and "last-event-id" not in request.headers
+        if opens_event_stream:
+            self.has_event_stream = True
         if request.method == "POST" and request.headers.get("content-type") == "application/json":
             message = json.loads(await request.aread())
             call_id = message.get("id") if "method" in message else None
+            is_tool_call = message.get("method") == "tools/call"
         if call_id is None:
-            return await super().send(request, **options)
+            response = await super().send(request, **options)
+            if opens_event_stream and not response.is_success:
+                self.has_event_stream = False
+            return response
         try:
             response = await super().send(request, **options)
         except Exception as e:
@@ -224,9 +208,8 @@ class StreamableHTTPClient(httpx.AsyncClient):
         is_event_stream = content_type.startswith("text/event-stream")
         if next_request_within_origin(response) or response.status_code == 404:
             return response
-        if response.status_code == 200 and (is_event_stream or content_type.startswith("application/json")):
-            chunks = read_call_response(response.stream, call_id, is_event_stream)
-            response.stream = ReplacedStream(response.stream, chunks)
+        if response.is_success and is_event_stream:
+            response.stream = ReplacedStream(response.stream, self.read_call_events(response.stream, call_id))
             return response
         message = f"The MCP server answered with status {response.status_code}"
         if response.next_request:
@@ -234,24 +217,56 @@ class StreamableHTTPClient(httpx.AsyncClient):
             if request.url.scheme == "https":
                 location = location.copy_with(scheme="https")
             message += f" and points to {location}, use that URL if it is the intended server"
-        if response.status_code == 200:
+        if response.is_success:
             message = "The MCP server sent an answer that is not valid"
         error = create_error(call_id, message)
         try:
             body = await response.aread()
             if is_response_to(body, call_id):
+                if response.is_success and content_type.startswith("application/json"):
+                    return response
                 error = body
             else:
                 error = create_error(call_id, str(json.loads(body.decode())["error"]["message"]) or message)
-        except (httpx.HTTPError, ValueError, LookupError, TypeError, RecursionError):
-            pass
+        except httpx.HTTPError as e:
+            if response.is_success:
+                message = str(e) or f"The connection to the MCP server failed: {type(e).__name__}"
+                error = create_error(call_id, message)
+        except (ValueError, LookupError, TypeError, RecursionError):
+            if response.is_success:
+                if not body.strip():
+                    error = create_error(call_id, "The MCP server sent no answer")
+                await self.wait_for_event_stream()
         finally:
             await response.aclose()
         answer = json.loads(error)
-        if response.status_code != 200 and "mcp-session-id" in request.headers and "error" in answer:
+        if not response.is_success and is_tool_call and "error" in answer:
             answer["error"]["data"] = {"mcpo_status": response.status_code, "data": answer["error"].get("data")}
             error = json.dumps(answer).encode()
         return self.create_response(request, error)
+
+    async def read_call_events(self, events: AsyncIterator[bytes], call_id: Any) -> AsyncIterator[bytes]:
+        """Pass the events of a call on, and an error at the end so that the caller doesn't wait."""
+        message = "The MCP server sent no answer"
+        can_resume = False
+        try:
+            async for event in events:
+                can_resume = can_resume or EVENT_ID.search(event) is not None
+                yield event
+        except httpx.HTTPError as e:
+            can_resume = can_resume and isinstance(e, httpx.TransportError)
+            message = str(e) or f"The connection to the MCP server failed: {type(e).__name__}"
+        else:
+            if not can_resume:
+                await self.wait_for_event_stream()
+        if not can_resume:
+            yield b"\n\nevent: message\ndata: " + create_error(call_id, message) + b"\n\n"
+
+    async def wait_for_event_stream(self) -> None:
+        """Some servers send the answer to a call over the event stream, which the SDK opens again after it ends."""
+        deadline = time.monotonic() + EVENT_STREAM_ANSWER_TIMEOUT
+        while self.has_event_stream and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
 
     @staticmethod
     def create_response(request: httpx.Request, content: bytes) -> httpx.Response:
@@ -291,13 +306,13 @@ def create_client_factory(trusted_urls: List[str], *, is_sse: bool = False) -> C
 
     async def limit_response(response: httpx.Response) -> None:
         chunks = response.stream
-        encoding = response.headers.pop("content-encoding", "").lower() or "identity"
-        if encoding in ("gzip", "deflate"):
-            chunks = decompress(chunks)
-        elif encoding != "identity":
-            raise httpx.DecodingError(f"The MCP server sent an answer compressed with {encoding[:20]}")
+        for encoding in reversed(response.headers.pop("content-encoding", "").lower().split(",")):
+            if encoding.strip() in ("gzip", "deflate"):
+                chunks = decompress(chunks)
+            elif encoding.strip() in ("br", "zstd"):
+                raise httpx.DecodingError(f"The MCP server sent an answer packed with {encoding.strip()}")
         is_event_stream = (
-            response.status_code == 200
+            response.is_success
             and "text/event-stream" in response.request.headers.get("accept", "")
             and response.headers.get("content-type", "").lower().startswith("text/event-stream")
         )
@@ -307,10 +322,11 @@ def create_client_factory(trusted_urls: List[str], *, is_sse: bool = False) -> C
 
     def create_client(**options: Any) -> httpx.AsyncClient:
         client_class = httpx.AsyncClient if is_sse else StreamableHTTPClient
-        # Many servers close an idle connection after 5 seconds, a call sent at that moment would fail
+        # Servers close idle connections after 2 to 5 seconds, a call sent at that moment would fail
         options["limits"] = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=1)
         client = client_class(event_hooks={"request": [check_address], "response": [limit_response]}, **options)
-        client.headers["accept-encoding"] = "identity"
+        if "accept-encoding" not in httpx.Headers(options.get("headers")):
+            client.headers["accept-encoding"] = "identity"
         client._transport._pool._network_backend = AddressCheckBackend(is_allowed)
         return client
 

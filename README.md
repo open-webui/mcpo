@@ -139,9 +139,9 @@ Each server gets its own route, such as `http://localhost:8000/memory` and `http
 
 Run `mcpo --help` for the full list. Setting `MCPO_API_KEY` or `MAX_MESSAGE_SIZE_MB` through `--env` or `--env-path` has no effect.
 
-A tool call and the result of a remote server can have up to 20 MB each. Set the environment variable `MAX_MESSAGE_SIZE_MB` before you start mcpo to change that. Every server can hold up to five calls of that size at once, which takes about 300 MB of memory per server with the default. Higher values need more.
+A tool call and the result of a remote server can have up to 20 MB each, as sent over the network. Set the environment variable `MAX_MESSAGE_SIZE_MB` before you start mcpo to change that. Every server can hold up to five calls of that size at once, which takes about 300 MB of memory per server with the default. A call counts until its tool answers, even when the caller has hung up. Higher values need more.
 
-A tool call can also have up to 1,000,000 JSON values. A result of a remote server with more than 500,000 values fails. JSON inside a text result is returned as text when it has more than 1,000,000 values.
+A message can also have up to 1,000,000 JSON values. Above that, a tool call, a result or a tool list of a remote server fails. JSON inside a text result is returned as text when it has more than 2,500,000 values. These numbers grow with `MAX_MESSAGE_SIZE_MB` when you set it above 20.
 
 ### OAuth
 
