@@ -77,6 +77,8 @@ mcpo --config /path/to/config.json
 mcpo --config /path/to/config.json --hot-reload
 ```
 
+At the start, mcpo waits up to 60 seconds for the servers in the config file and accepts no connections until then. A server that needs longer keeps connecting in the background, and its address answers with status 503 until it is ready. mcpo does not try again when a server refuses the connection or takes longer than 10 minutes. Save the config again with `--hot-reload` or restart mcpo in that case.
+
 ```json
 {
   "mcpServers": {
@@ -135,7 +137,11 @@ Each server gets its own route, such as `http://localhost:8000/memory` and `http
 | `--name`, `--description`, `--version` | Title, description and version shown in the docs |
 | `--log-level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 
-Run `mcpo --help` for the full list. Setting `MCPO_API_KEY` through `--env` or `--env-path` has no effect.
+Run `mcpo --help` for the full list. Setting `MCPO_API_KEY` or `MAX_MESSAGE_SIZE_MB` through `--env` or `--env-path` has no effect.
+
+A tool call and the result of a remote server can have up to 20 MB each. Set the environment variable `MAX_MESSAGE_SIZE_MB` before you start mcpo to change that. Every server can hold up to five calls of that size at once, which takes about 300 MB of memory per server with the default. Higher values need more.
+
+A tool call can also have up to 1,000,000 JSON values. A result of a remote server with more than 500,000 values fails. JSON inside a text result is returned as text when it has more than 1,000,000 values.
 
 ### OAuth
 

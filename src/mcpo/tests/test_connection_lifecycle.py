@@ -41,7 +41,7 @@ mcp.run()
             timeout=5,
         )
         assert result.content[0].text == "ok"
-        replacement, _ = await asyncio.wait_for(manager.reconnect(), timeout=20)
+        replacement, _ = await asyncio.wait_for(manager.reconnect(session), timeout=20)
         assert replacement is not session
         result = await asyncio.wait_for(
             manager.run_session_operation(
