@@ -243,7 +243,7 @@ def _process_schema_property(
         property_counter = Counter()
     property_counter["properties"] += 1
     is_over_limit = property_counter["properties"] > MAX_SCHEMA_PROPERTIES
-    if isinstance(prop_schema, dict) and "$ref" in prop_schema and not is_over_limit:
+    while isinstance(prop_schema, dict) and "$ref" in prop_schema and not is_over_limit:
         ref = prop_schema["$ref"]
         if ref.startswith("#/properties/"):
             # Remove common prefix in pathes.
@@ -263,12 +263,14 @@ def _process_schema_property(
             return Any, Field(default=None, description="")
         resolving_refs += (ref,)
         prop_schema = schema_defs
-        for part in ref.removeprefix("#/").split("/"):
+        for raw_part in ref.removeprefix("#/").split("/"):
+            part: Union[str, int] = raw_part.replace("~1", "/").replace("~0", "~")
             if isinstance(prop_schema, list):
                 part = int(part)
             prop_schema = prop_schema[part]
         # Each use of a reference repeats its text, so long text counts as more properties
         property_counter["properties"] += len(json.dumps(prop_schema, ensure_ascii=False)) // 1_000
+        is_over_limit = property_counter["properties"] > MAX_SCHEMA_PROPERTIES
 
     if isinstance(prop_schema, bool):
         prop_schema = {}

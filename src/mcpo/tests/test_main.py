@@ -325,3 +325,42 @@ def test_ref_to_parent_node():
 
     assert result_type == Any
     assert result_field.description == ""
+
+
+def test_chained_and_json_pointer_escaped_refs():
+    schema_defs = {
+        "$defs": {
+            "Inner": {"type": "string", "description": "inner desc"},
+            "Outer": {"$ref": "#/$defs/Inner"},
+            "CycleA": {"$ref": "#/$defs/CycleB"},
+            "CycleB": {"$ref": "#/$defs/CycleA"},
+            "a/b": {"type": "integer"},
+            "tilde~1key": {"type": "boolean"},
+        }
+    }
+
+    chained_type, chained_field = _process_schema_property(
+        _model_cache, {"$ref": "#/$defs/Outer"}, "test", "chained", True, schema_defs
+    )
+    assert chained_type is str
+    assert chained_field.description == "inner desc"
+
+    cycle_type, _ = _process_schema_property(
+        _model_cache, {"$ref": "#/$defs/CycleA"}, "test", "cycle", False, schema_defs
+    )
+    assert cycle_type == Any
+
+    slash_type, _ = _process_schema_property(
+        _model_cache, {"$ref": "#/$defs/a~1b"}, "test", "slash", True, schema_defs
+    )
+    assert slash_type is int
+
+    tilde_type, _ = _process_schema_property(
+        _model_cache,
+        {"$ref": "#/$defs/tilde~01key"},
+        "test",
+        "tilde",
+        False,
+        schema_defs,
+    )
+    assert tilde_type is bool
