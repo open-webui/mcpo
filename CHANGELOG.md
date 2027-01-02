@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2027-01-02
+
+### Fixed
+
+* 📦 **mcpo on PyPI**: 0.1.0 could not be published to PyPI, so "pip" and "uvx" still installed 0.0.25. This version has the same code as 0.1.0. It contains breaking changes, so read the [release notes of 0.1.0](https://github.com/open-webui/mcpo/releases/tag/v0.1.0) before you update.
+
 ## [0.1.0] - 2027-01-02
 
 ### Added
