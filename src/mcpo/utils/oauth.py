@@ -6,10 +6,9 @@ import hashlib
 from typing import Optional, Dict, Any, List, Tuple
 from pathlib import Path
 import webbrowser
-import time
 import threading
 from html import escape
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
@@ -77,10 +76,11 @@ class InMemoryTokenStorage(TokenStorage):
 
 class FileTokenStorage(TokenStorage):
     """File-based token storage with per-server isolation"""
-    def __init__(self, server_name: str, storage_dir: str = None):
+    def __init__(self, server_name: str, addresses: List[str], storage_dir: str = None):
         self.server_name = server_name
-        # Use hash of server name to avoid filesystem issues
-        safe_name = hashlib.md5(server_name.encode()).hexdigest()[:8]
+        # A server with a new address must not get the sign-in of the old one
+        identity = json.dumps([server_name, *addresses])
+        safe_name = hashlib.sha256(identity.encode()).hexdigest()
         if storage_dir is None:
             storage_dir = os.path.expanduser("~/.mcpo/tokens")
         self.storage_dir = Path(storage_dir)
@@ -88,6 +88,10 @@ class FileTokenStorage(TokenStorage):
         self.storage_dir.chmod(0o700)
         self.token_file = self.storage_dir / f"{safe_name}_tokens.json"
         self.client_file = self.storage_dir / f"{safe_name}_client.json"
+        # Files of 0.0.25 and older don't tell whose sign-in they hold
+        old_name = hashlib.md5(server_name.encode()).hexdigest()[:8]
+        for old_file in self.storage_dir.glob(f"{old_name}_*.json"):
+            old_file.unlink(missing_ok=True)
         
     async def get_tokens(self) -> Optional[OAuthToken]:
         if self.token_file.exists():
@@ -127,31 +131,29 @@ class FileTokenStorage(TokenStorage):
 
 class CallbackHandler(BaseHTTPRequestHandler):
     """HTTP handler for OAuth callbacks"""
-    def __init__(self, request, client_address, server, data):
-        self.data = data
-        super().__init__(request, client_address, server)
-        
+    timeout = 10
+
     def do_GET(self):
-        q = parse_qs(urlparse(self.path).query)
-        if "code" in q:
-            self.data["authorization_code"] = q["code"][0]
-            self.data["state"] = q.get("state", [None])[0]
+        answer = {key: values[0] for key, values in parse_qs(urlparse(self.path).query).items()}
+        if not self.server.receive_callback(answer):
+            self.send_response(404)
+            self.end_headers()
+        elif "code" in answer:
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.end_headers()
-            
+
             html = _load_callback_html(
                 status="success",
-                title="Authorization Successful - MCPO",
-                heading="Authorization Successful!",
-                message="Your OAuth authorization was completed successfully. The application can now access the requested resources.",
+                title="Authorization Received - MCPO",
+                heading="Authorization Received",
+                message="mcpo now signs in to the server. If its tools don't show up, check the application logs.",
                 action_text="You can safely close this browser tab and return to your application."
             )
             self.wfile.write(html.encode('utf-8'))
             
-        elif "error" in q:
-            error_desc = escape(q.get("error_description", [q["error"][0]])[0])
-            self.data["error"] = q["error"][0]
+        else:
+            error_desc = escape(answer.get("error_description") or answer.get("error") or "No code received")
             self.send_response(400)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.end_headers()
@@ -165,55 +167,48 @@ class CallbackHandler(BaseHTTPRequestHandler):
             )
             self.wfile.write(html.encode('utf-8'))
             
-        else:
-            self.send_response(404)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.end_headers()
-            
+
     def log_message(self, *_):
         pass  # Suppress request logs
 
 
-class CallbackServer:
-    """Local HTTP server for OAuth callbacks"""
-    def __init__(self, port: int = 3030):
-        self.port = port
-        self.server = None
-        self.thread = None
-        self.data = {"authorization_code": None, "state": None, "error": None}
-        
-    def _handler(self):
-        data = self.data
-        class H(CallbackHandler):
-            def __init__(self, req, addr, srv):
-                super().__init__(req, addr, srv, data)
-        return H
-        
-    def start(self):
-        self.server = HTTPServer(("localhost", self.port), self._handler())
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        logger.info(f"OAuth callback server listening on http://localhost:{self.port}/callback")
-        
-    def stop(self):
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
-        if self.thread:
-            self.thread.join(timeout=1)
-            
-    def wait_code(self, timeout: int = 300) -> str:
-        start_time = time.time()
-        while time.time() - start_time < timeout:
-            if self.data["authorization_code"]:
-                return self.data["authorization_code"]
-            if self.data["error"]:
-                raise RuntimeError(f"OAuth error: {self.data['error']}")
-            time.sleep(0.05)
-        raise TimeoutError("No OAuth callback received within timeout")
-        
-    def state(self) -> Optional[str]:
-        return self.data["state"]
+class CallbackServer(ThreadingHTTPServer):
+    """Local HTTP server for OAuth callbacks, shared by all sign-ins on its port"""
+    servers_by_port: Dict[int, "CallbackServer"] = {}
+
+    def __init__(self, port: int):
+        super().__init__(("localhost", port), CallbackHandler)
+        self.loop = asyncio.get_running_loop()
+        self.callbacks: Dict[str, asyncio.Future] = {}
+        threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True).start()
+        logger.info("OAuth callback server listening on http://localhost:%s/callback", port)
+
+    @classmethod
+    def expect_callback(cls, port: int, state: str) -> asyncio.Future:
+        if port not in cls.servers_by_port:
+            cls.servers_by_port[port] = cls(port)
+        server = cls.servers_by_port[port]
+        server.callbacks[state] = server.loop.create_future()
+        return server.callbacks[state]
+
+    @classmethod
+    def forget_callback(cls, port: int, state: str) -> None:
+        server = cls.servers_by_port[port]
+        server.callbacks.pop(state, None)
+        if not server.callbacks:
+            del cls.servers_by_port[port]
+            server.shutdown()
+            server.server_close()
+
+    def receive_callback(self, answer: Dict[str, str]) -> bool:
+        future = self.callbacks.get(answer.get("state", ""))
+        if future is None:
+            return False
+        self.loop.call_soon_threadsafe(lambda: future.done() or future.set_result(answer))
+        return True
+
+
+terminal_lock = asyncio.Lock()
 
 
 class IssuerBoundOAuthProvider(OAuthClientProvider):
@@ -241,6 +236,26 @@ class IssuerBoundOAuthProvider(OAuthClientProvider):
             logger.warning(f"{message}, registering again")
         return issuer
 
+    def get_authorization_code(self, answer: Dict[str, str]) -> Tuple[str, Optional[str]]:
+        """Return code and state of a login answer that came from the expected issuer."""
+        if "code" not in answer:
+            raise OAuthFlowError(f"OAuth error: {answer.get('error', 'no code received')}")
+        issuer = self._expected_issuer()
+        metadata = self.context.oauth_metadata
+        token_host = urlparse(str(metadata.token_endpoint)).netloc if metadata else None
+        # The code is safe with the login it came from, any other receiver has to be set in the config
+        if (
+            "iss" in answer
+            and not self.configured_issuer
+            and not issuers_match(issuer, answer["iss"])
+            and urlparse(answer["iss"]).netloc != token_host
+        ):
+            raise OAuthFlowError(
+                f"{self.context.server_url} sent you to the login of {answer['iss']} "
+                f"but names {issuer} as its issuer. Set issuer to {issuer} if you trust it with that login"
+            )
+        return answer["code"], answer.get("state")
+
     async def _perform_authorization(self):
         issuer = self.configured_issuer or self.context.client_info.issuer
         server_origin = self.context.get_authorization_base_url(self.context.server_url)
@@ -259,6 +274,7 @@ class IssuerBoundOAuthProvider(OAuthClientProvider):
 
 async def create_oauth_provider(
     server_name: str,
+    mcp_url: str,
     oauth_config: Dict[str, Any],
     storage_type: str = "file"
 ) -> OAuthClientProvider:
@@ -270,7 +286,7 @@ async def create_oauth_provider(
         raise ValueError(f"OAuth server_url required for {server_name}")
         
     # Build client metadata - only set defaults for required fields
-    metadata_dict = oauth_config.get("client_metadata", {})
+    metadata_dict = dict(oauth_config.get("client_metadata", {}))
     if not metadata_dict.get("client_name"):
         metadata_dict["client_name"] = f"MCPO Client for {server_name}"
     if not metadata_dict.get("redirect_uris"):
@@ -294,7 +310,7 @@ async def create_oauth_provider(
     if storage_type == "memory":
         storage = InMemoryTokenStorage(server_name)
     else:
-        storage = FileTokenStorage(server_name)
+        storage = FileTokenStorage(server_name, [mcp_url, server_url])
     
     # A configured client_id is a pre-registered client
     if metadata_dict.get("client_id"):
@@ -313,33 +329,50 @@ async def create_oauth_provider(
     
     if use_loopback:
         # Loopback server for automatic callback handling
-        callback_server = CallbackServer(callback_port)
-        
+        sign_in: Dict[str, Any] = {}
+
         async def redirect_handler(url: str) -> None:
-            logger.info(f"Opening browser for OAuth: {url}")
-            webbrowser.open(url)
-            
+            state = parse_qs(urlparse(url).query)["state"][-1]
+            sign_in["state"] = state
+            sign_in["answer"] = CallbackServer.expect_callback(callback_port, state)
+            logger.info("Opening browser for OAuth of server %r: %s", server_name, url)
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+
         async def callback_handler() -> Tuple[str, Optional[str]]:
-            callback_server.start()
             try:
-                code = callback_server.wait_code()
-                return code, callback_server.state()
+                answer = await asyncio.wait_for(sign_in["answer"], timeout=300)
+                return provider.get_authorization_code(answer)
+            except TimeoutError:
+                raise TimeoutError("No OAuth callback received within timeout")
             finally:
-                callback_server.stop()
+                CallbackServer.forget_callback(callback_port, sign_in["state"])
     else:
         # Manual copy/paste flow
+        login_url = ""
+
         async def redirect_handler(url: str) -> None:
-            print(f"\n\nPlease visit this URL to authorize:\n{url}\n")
-            
+            nonlocal login_url
+            login_url = url
+
         async def callback_handler() -> Tuple[str, Optional[str]]:
-            callback_url = input("Paste the callback URL here: ")
-            q = parse_qs(urlparse(callback_url).query)
-            code = q.get("code", [None])[0]
-            state = q.get("state", [None])[0]
-            if not code:
-                raise ValueError("No authorization code found in callback URL")
-            return code, state
-    
+            loop = asyncio.get_running_loop()
+            line = loop.create_future()
+
+            def read_callback_url() -> None:
+                try:
+                    callback_url = input("Paste the callback URL here: ")
+                    loop.call_soon_threadsafe(lambda: line.done() or line.set_result(callback_url))
+                except Exception as e:
+                    error = ConnectionError(f"No terminal to read the callback URL from: {e}")
+                    loop.call_soon_threadsafe(lambda: line.done() or line.set_exception(error))
+
+            async with terminal_lock:
+                print(f"\n\nPlease visit this URL to authorize {server_name}:\n{login_url}\n")
+                threading.Thread(target=read_callback_url, daemon=True).start()
+                callback_url = await line
+            query = parse_qs(urlparse(callback_url).query)
+            return provider.get_authorization_code({key: values[0] for key, values in query.items()})
+
     provider = IssuerBoundOAuthProvider(
         server_url=server_url,
         client_metadata=client_metadata,

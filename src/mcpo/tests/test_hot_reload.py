@@ -116,18 +116,23 @@ async def test_reload_config_handler():
     app.state.lifespan = None
     app.state.path_prefix = "/"
     app.router.routes = []
+    app.state.description = ""
+    app.state.servers = {"old_server": FastAPI()}
+    app.state.starting_servers = {}
+    app.state.running_servers = {}
+    app.state.stopping_servers = []
 
     new_config = {"mcpServers": {"new_server": {"command": "echo", "args": ["new"]}}}
 
     # Mock create_sub_app to avoid actually creating apps
     with patch("mcpo.main.create_sub_app") as mock_create_sub_app:
-        mock_sub_app = Mock()
-        mock_create_sub_app.return_value = mock_sub_app
+        mock_create_sub_app.return_value = FastAPI()
 
         # Mock app.mount to avoid actual mounting
         app.mount = Mock()
 
         await reload_config_handler(app, new_config)
+        await asyncio.sleep(0.05)
 
         # Verify the config was updated
         assert app.state.config_data == new_config

@@ -93,7 +93,7 @@ def test_process_array_of_strings():
     result_type, result_field = _process_schema_property(
         _model_cache, schema, "test", "prop", True
     )
-    assert result_type == expected_type
+    assert result_type.__origin__ == expected_type
     assert result_field.default == expected_field.default
 
 
@@ -183,10 +183,10 @@ def test_process_array_of_objects():
     )
 
     assert result_field.default == expected_field.default
-    assert str(result_type).startswith("typing.List[")  # Check it's a List
+    assert str(result_type.__origin__).startswith("typing.List[")  # Check it's a List
 
     # Get the inner type from List[...]
-    item_model_type = result_type.__args__[0]
+    item_model_type = result_type.__origin__.__args__[0]
     assert issubclass(item_model_type, BaseModel)
 
     item_model_fields = item_model_type.model_fields

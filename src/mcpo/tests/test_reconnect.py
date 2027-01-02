@@ -20,8 +20,11 @@ async def _run_operation(operation):
 
 def _make_request(session_manager):
     session_manager.run_session_operation = _run_operation
+    session_manager.argument_bytes = 0
     return SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(session_manager=session_manager))
+        app=SimpleNamespace(state=SimpleNamespace(session_manager=session_manager)),
+        state=SimpleNamespace(),
+        headers={},
     )
 
 
@@ -46,12 +49,12 @@ async def test_reconnects_on_synthesized_session_terminated_error():
     session_manager.ensure_initialized.return_value = (stale_session, None)
     session_manager.reconnect.return_value = (fresh_session, None)
 
-    tool = get_tool_handler("do_thing", form_model_fields=None)
+    tool = get_tool_handler("do_thing")
     request = _make_request(session_manager)
 
     result = await tool(request)
 
-    assert result == "ok"
+    assert result.body == b'"ok"'
     session_manager.reconnect.assert_awaited_once()
     fresh_session.call_tool.assert_awaited_once_with("do_thing", arguments={})
 
@@ -68,7 +71,7 @@ async def test_does_not_reconnect_on_unrelated_mcp_error():
     session_manager = AsyncMock()
     session_manager.ensure_initialized.return_value = (session, None)
 
-    tool = get_tool_handler("do_thing", form_model_fields=None)
+    tool = get_tool_handler("do_thing")
     request = _make_request(session_manager)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -91,7 +94,7 @@ async def test_does_not_reconnect_on_real_invalid_request_error():
     session_manager = AsyncMock()
     session_manager.ensure_initialized.return_value = (session, None)
 
-    tool = get_tool_handler("do_thing", form_model_fields=None)
+    tool = get_tool_handler("do_thing")
     request = _make_request(session_manager)
 
     with pytest.raises(HTTPException) as exc_info:
