@@ -22,7 +22,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import FailFast, create_model
 from pydantic.json_schema import models_json_schema
-from starlette.routing import Mount, Route, compile_path
+from starlette.routing import Mount, Route
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
@@ -802,10 +802,8 @@ async def create_dynamic_endpoints(app: FastAPI, api_dependency=None):
             continue
 
         await asyncio.sleep(0)
-        try:
-            compile_path(f"/{endpoint_name}")
-        except (ValueError, AssertionError) as e:
-            logger.warning("Skipped tool %r of server %r, its name is not allowed: %s", endpoint_name, app.title, e)
+        if "{" in endpoint_name or "}" in endpoint_name:
+            logger.warning("Skipped tool %r of server %r, its name contains braces", endpoint_name, app.title)
             continue
         models = []
         is_over_limit = repeated_properties > MAX_REPEATED_PROPERTIES
